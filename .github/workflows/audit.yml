@@ -57,6 +57,11 @@ jobs:
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
 
+  # 依赖图（dependency graph）只在默认分支收到 push 时才由 GitHub 生成。
+  # 本仓库此前从未生成过（0 个 manifest），API 对 PR 的 base/head 比较直接回 403；
+  # 若这里硬跑 dependency-review，它会红 → gate 红 → PR 合不了 → main 永远没有新
+  # push → 依赖图永远生成不出来，形成死锁。
+  # 所以先探测，依赖图可用时才真正执行；不可用时只告警、不阻断。
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'
@@ -70,6 +75,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      - id: graph
+        name: Check dependency graph availability
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          count="$(gh api graphql \
+            -f query='{repository(owner:"${{ github.repository_owner }}",name:"${{ github.event.repository.name }}"){dependencyGraphManifests(first:1){totalCount}}}' \
+            --jq '.data.repository.dependencyGraphManifests.totalCount' 2>/dev/null || echo 0)"
+          if [ "${count:-0}" -gt 0 ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "依赖图可用（${count} 个 manifest）"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::dependency graph 尚未生成，跳过 dependency-review。首次 push 到 main 后会自动生成，之后此检查生效。"
+          fi
+
+      - if: steps.graph.outputs.available == 'true'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
