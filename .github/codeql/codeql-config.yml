@@ -1,0 +1,12 @@
+# GitHub Actions 分析配置
+#
+# 只扫源码与配置，跳过构建产物和体积大的静态资源。
+# actions 语言不支持 path filters，那个矩阵行不传本文件。
+
+name: CodeQL configuration
+
+paths-ignore:
+  - dist
+  - node_modules
+  - src-tauri/target
+  - src-tauri/gen

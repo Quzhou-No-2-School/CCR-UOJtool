@@ -1,0 +1,114 @@
+name: Package
+
+# 可复用工作流：矩阵产出 Windows / Linux 安装包，上传为 workflow artifact。
+# 调用方：ci.yml（main / 手动触发）与 release.yml（v* tag）。只打包，不创建 release。
+#
+# 产物清单（与 README「下载安装」一致）：
+#   Windows：NSIS 安装包 .exe + MSI + portable.exe（免安装单文件）
+#   Linux：  .deb + .rpm + .AppImage
+# 刻意不用 tauri-apps/tauri-action：它把「构建」和「发布」耦合在一起，
+# 而本仓库的发布由 release.yml 汇总所有 artifact 后统一处理，tag 可以重跑。
+
+on:
+  workflow_call:
+    inputs:
+      artifact_prefix:
+        description: Prefix for artifact names.
+        required: false
+        type: string
+        default: CCR-UOJtool
+      upload_artifacts:
+        description: Upload the installers as workflow artifacts.
+        required: false
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      artifact_prefix:
+        description: Prefix for artifact names.
+        required: false
+        type: string
+        default: CCR-UOJtool
+      upload_artifacts:
+        description: Upload the installers as workflow artifacts.
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bundle:
+    name: Bundle · ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ubuntu-22.04 是 Linux 产物的基线：glibc 2.35，能覆盖 22.04 及以上的发行版。
+          # CI 的测试跑在 24.04，与该行不是同一镜像。
+          - label: linux-x86_64
+            os: ubuntu-22.04
+            args: --bundles deb,rpm,appimage
+            patterns: |
+              src-tauri/target/release/bundle/deb/*.deb
+              src-tauri/target/release/bundle/rpm/*.rpm
+              src-tauri/target/release/bundle/appimage/*.AppImage
+          # NSIS 与 WiX 都出：前者体积小、是主推；后者企业环境常用。
+          - label: windows-x64
+            os: windows-2022
+            args: --bundles nsis,msi
+            patterns: |
+              src-tauri/target/release/bundle/nsis/*.exe
+              src-tauri/target/release/bundle/msi/*.msi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/linux-deps
+        if: runner.os == 'Linux'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: ./.github/actions/rust-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      # 通过 npm 脚本调用 CLI，bash 与 pwsh 下是同一条命令。
+      - name: Build installers
+        run: npm run tauri -- build ${{ matrix.args }}
+
+      # 免安装版：教室机器上直接拷走就能用，依赖系统 WebView2 运行时。
+      # 二进制文件名来自 Cargo 包名（ccr-uojtool.exe），不是 productName；
+      # 产物文件名沿用旧发布的 `CCR-UOJtool_<version>_x64-portable.exe` 约定。
+      - name: Add portable exe (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          Copy-Item "src-tauri/target/release/ccr-uojtool.exe" `
+            "src-tauri/target/release/bundle/nsis/CCR-UOJtool_${version}_x64-portable.exe"
+
+      - name: Upload installers
+        if: inputs.upload_artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_prefix }}-${{ matrix.label }}-${{ github.sha }}
+          path: ${{ matrix.patterns }}
+          # 打包 job 却一个产物都没有，一定是配置错了，必须红。
+          if-no-files-found: error
+          retention-days: 14

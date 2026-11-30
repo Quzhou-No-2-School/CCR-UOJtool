@@ -1,0 +1,41 @@
+name: Linux system dependencies
+
+# ci.yml / package.yml / release.yml 共用同一份 Tauri 2 的 Linux 依赖清单，
+# 避免某条流水线漏装库、到编译 Rust 依赖图时才报 pkg-config 找不到。
+description: Install the apt packages Tauri 2 needs to compile on Ubuntu runners.
+# 复合 action 是仓库内代码，不是每个 job 都要重复粘贴 20 行 apt 命令。
+
+inputs:
+  xvfb:
+    description: Also install Xvfb (only needed if a job drives a real window).
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install apt packages
+      shell: bash
+      # apt 在托管 runner 上偶发挂死（镜像源抖动），曾把作业卡在 apt 步骤 20 分钟。
+      # 用 Acquire 重试 + 外层 timeout 兜底，整体最多重试 3 次。
+      env:
+        APT_ARGS: "-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+        WITH_XVFB: ${{ inputs.xvfb }}
+      run: |
+        set -euo pipefail
+        ok=0
+        for attempt in 1 2 3; do
+          if timeout 300 sudo apt-get $APT_ARGS update; then ok=1; break; fi
+          echo "apt-get update failed (attempt ${attempt}), retrying"
+          sleep 10
+        done
+        if [ "$ok" -ne 1 ]; then
+          echo "::error::apt-get update failed after 3 attempts"
+          exit 1
+        fi
+        packages="build-essential curl wget file patchelf libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev"
+        if [ "$WITH_XVFB" = "true" ]; then
+          packages="$packages xvfb"
+        fi
+        # shellcheck disable=SC2086 -- 依赖清单需要按空格分词
+        timeout 600 sudo apt-get $APT_ARGS install -y --no-install-recommends $packages

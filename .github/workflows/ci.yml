@@ -1,219 +1,225 @@
 name: CI
 
+# 唯一 PR 门禁。质量关最便宜、最先跑；下游按平台并行，最后汇总到 gate：
+#   quality ─┬─> test (windows / linux) ─┐
+#            ├─> e2e  (windows / linux) ─┤
+#            ├─> build (release profile) ─┼─> gate
+#            └─> audit ───────────────────┘
+# quality 失败时其余 job 全部 skipped，只红一个 check（而不是每个平台各红一次）。
+# branch protection 只勾 `Gate · all checks` 一个 check，以后增删平台不必改保护规则。
+#
+# 与旧版 ci.yml 的差异：编译门禁从「每平台一个 compile job」合并为质量关
+# （fmt/clippy/前端构建本就不需要系统库，一次即可），平台矩阵由 test/e2e 自己展开，
+# 少了 4 个 job 的 checkout + 依赖安装开销。
+
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
 
-# 依赖树（needs 表达，两平台对称）：
-#   Windows：windows-compile -> { windows-unit, windows-e2e }
-#   Linux：  linux-compile   -> { linux-unit,   linux-e2e   }
-# compile job 为编译门禁（fmt/clippy/前端构建），失败则该平台后续 job 不启动；
-# 同平台 job 共享 rust-cache（shared-key），避免拆分后重复全量编译。
-# 注意：Linux 的 unit/e2e 仍需 apt 系统库——缓存只存 Rust 产物，链接期依赖在系统里。
+# 同一 PR 连推多次时取消旧运行，省 runner 也省等待。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # 失败时 cargo 的 panic 带回溯，省一轮「本地复现」。
+  RUST_BACKTRACE: 1
 
 jobs:
-  # ---- Windows：编译测试（门禁）----
-  windows-compile:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+  # ---- 质量关：格式、类型、lint、前端构建 ----
+  quality:
+    name: Quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
+          # 后续步骤不需要写 token，避免它留在 .git/config 里被构建脚本读到。
+          persist-credentials: false
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          shared-key: windows-src-tauri
+      # clippy 要编译整个依赖图，glib-sys / gio-sys 的 build script 就需要
+      # pkg-config 找得到这些库 —— 不只是链接期依赖。
+      - uses: ./.github/actions/linux-deps
 
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
 
+      # 最便宜的门禁放最前面：格式和类型问题不该等编译 Rust 才报。
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
-      # ---- 编译测试 ----
       - name: Type-check & build frontend (tsc + vite)
         run: npm run build
 
+      # 注意：debug 构建（cargo test/clippy）走 devUrl，不读 frontendDist，
+      # 所以下面的 Rust 步骤不需要 dist/；release 构建（build job / package）才需要。
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # --locked：CI 必须用提交里的 Cargo.lock，不允许隐式升级依赖。
       - name: Rust fmt
         run: cargo fmt --check
         working-directory: src-tauri
 
       - name: Rust clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
 
-  # ---- Windows：unit test（依赖编译门禁）----
-  windows-unit:
-    needs: windows-compile
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+  # ---- 单元测试：前端 vitest + Rust lib/integration tests ----
+  test:
+    name: Test · ${{ matrix.os }}
+    needs: quality
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          workspaces: src-tauri
-          shared-key: windows-src-tauri
+          persist-credentials: false
 
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
+      # Linux 上 tauri 链接 webkit2gtk，编译期即需要这些系统库。
+      - uses: ./.github/actions/linux-deps
+        if: runner.os == 'Linux'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - uses: ./.github/actions/rust-toolchain
 
+      # cache key 默认含 OS 与 job id，Windows/Linux 各一份、互不覆盖。
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      # 不跑 npm run build：tsc 已在 quality 验过，debug 的 cargo test 不读 dist/。
       - name: Frontend unit tests (vitest)
         run: npm test
 
       - name: Rust unit + integration tests
-        run: cargo test --lib --tests
+        run: cargo test --locked --lib --tests
         working-directory: src-tauri
 
-  # ---- Windows：e2e test（依赖编译门禁；纯 Rust，无需 Node）----
-  windows-e2e:
-    needs: windows-compile
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+  # ---- 引擎级 e2e：纯 Rust，不需要 Node 和系统 WebView ----
+  e2e:
+    name: E2E · ${{ matrix.os }}
+    needs: quality
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/linux-deps
+        if: runner.os == 'Linux'
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-          shared-key: windows-src-tauri
 
       - name: Engine e2e tests
-        run: cargo test --test export_e2e
+        run: cargo test --locked --test export_e2e
         working-directory: src-tauri
 
-  # ---- Linux：编译测试（门禁）----
-  linux-compile:
-    runs-on: ubuntu-latest
+  # ---- release 档位编译：只验一次（lto + strip + panic=abort 的配置错误只有 release 才暴露）----
+  build:
+    name: Build · release profile
+    needs: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
+          persist-credentials: false
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          shared-key: linux-src-tauri
+      - uses: ./.github/actions/linux-deps
 
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
 
-      # tauri 依赖在 Linux 上链接 webkit2gtk，编译期即需要
-      - name: Install Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: ./.github/actions/rust-toolchain
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      # ---- 编译测试 ----
-      - name: Type-check & build frontend (tsc + vite)
-        run: npm run build
-
-      - name: Rust fmt
-        run: cargo fmt --check
-        working-directory: src-tauri
-
-      - name: Rust clippy
-        run: cargo clippy --all-targets -- -D warnings
-        working-directory: src-tauri
-
-  # ---- Linux：unit test（依赖编译门禁）----
-  linux-unit:
-    needs: linux-compile
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+      # cache key 默认含 job id，本 job 的 release 产物与 test/e2e 的 debug 产物互不干扰。
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-          shared-key: linux-src-tauri
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
-      - name: Frontend unit tests (vitest)
-        run: npm test
+      # --no-bundle：这里只证明 release profile 编得过，安装包由 package.yml 产出。
+      - name: Build (release profile, no bundling)
+        run: npm run tauri -- build --no-bundle
 
-      - name: Rust unit + integration tests
-        run: cargo test --lib --tests
-        working-directory: src-tauri
+  # ---- 依赖审计：PR 生效、每周定时重跑（新 CVE 披露时无需代码改动）----
+  audit:
+    name: Dependency audit
+    needs: quality
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/audit.yml
 
-  # ---- Linux：e2e test（依赖编译门禁；纯 Rust，无需 Node）----
-  linux-e2e:
-    needs: linux-compile
-    runs-on: ubuntu-latest
+  # ---- 汇总门禁 ----
+  # 所有上游 job 的出口。即使上游失败也要运行，才能把失败原因汇总成一条清晰的报错。
+  gate:
+    name: Gate · all checks
+    needs: [quality, test, e2e, build, audit]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          shared-key: linux-src-tauri
-
-      - name: Install Linux system dependencies
+      - name: Require every upstream job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          set -euo pipefail
+          echo "$NEEDS"
+          failed="$(jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")' <<<"$NEEDS")"
+          if [ -n "$failed" ]; then
+            echo "::error::required jobs did not succeed: $failed"
+            exit 1
+          fi
 
-      - name: Engine e2e tests
-        run: cargo test --test export_e2e
-        working-directory: src-tauri
+  # ---- 打包安装包：只在 main 上跑，PR 不打包（保持反馈时间）----
+  package:
+    name: Package installers
+    needs: gate
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      artifact_prefix: CCR-UOJtool
+      upload_artifacts: true

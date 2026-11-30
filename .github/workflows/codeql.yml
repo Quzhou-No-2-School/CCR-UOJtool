@@ -1,0 +1,63 @@
+name: CodeQL
+
+# Rust / TypeScript / GitHub Actions 三语言扫描。
+# 三种语言都用 build-mode: none（只读源码，不编译），所以不需要 webkit2gtk 等
+# 系统库，也不需要 npm ci —— 扫描保持在 10 分钟以内。
+#
+# 加 actions 语言是为了查 workflow 注入和未固定 SHA 的 action；
+# 它不吃 path filters，所以单独一行且不传 config-file。
+# 安全扫描用 security-extended 查询集：比默认多查一批 CWE 规则，误报仍可接受。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # 每周一 04:00 UTC：代码没变也要在新查询发布后重扫一遍。
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+# 同一 ref 上连推多次时取消旧扫描；PR 合并前以最后一次为准。
+concurrency:
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze · ${{ matrix.language }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: rust
+            config-file: ./.github/codeql/codeql-config.yml
+          - language: javascript-typescript
+            config-file: ./.github/codeql/codeql-config.yml
+          - language: actions
+            config-file: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+          config-file: ${{ matrix.config-file }}
+
+      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: /language:${{ matrix.language }}

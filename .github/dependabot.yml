@@ -1,0 +1,62 @@
+# Dependabot 版本更新：每周检查一次依赖。
+# minor+patch 分组出 PR 降低噪音；major 单独出 PR 便于逐条审查。
+#
+# 注：本文件不会被 Dependabot 自己升级；升级的是各 workflow 里引用的 action 版本。
+# 若以后把 action 改成 SHA 固定（供应链最佳实践），依赖圈仍是 `github-actions`。
+version: 2
+updates:
+  # 前端：npm，manifest 在仓库根
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # 全部安全更新合成一个 PR，minor/patch 常规更新合成另一个；
+    # major 不分组，单独出 PR 方便读 breaking changes。
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+
+  # Rust：Tauri 后端，manifest 在 src-tauri
+  - package-ecosystem: "cargo"
+    directory: "/src-tauri"
+    schedule:
+      interval: "weekly"
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+    # tauri 大版本升级会连带改权限模型、bundle 配置与生成代码，不宜自动提 PR。
+    ignore:
+      - dependency-name: "tauri"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "tauri-build"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "tauri-plugin-*"
+        update-types: ["version-update:semver-major"]
+
+  # GitHub Actions workflow 里引用的 action 版本
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+
+  # Rust 工具链（rust-toolchain.toml）。升级后需要同步 ci.yml / package.yml
+  # 里 dtolnay/rust-toolchain 的 toolchain 输入，否则 CI 装的还是旧版本。
+  - package-ecosystem: "rust-toolchain"
+    directory: "/"
+    schedule:
+      interval: "weekly"
