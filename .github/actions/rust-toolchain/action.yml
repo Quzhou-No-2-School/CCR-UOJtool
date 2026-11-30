@@ -35,7 +35,7 @@ runs:
         echo "channel=$channel"
         echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       with:
         toolchain: ${{ steps.channel.outputs.channel }}
         components: ${{ inputs.components }}
