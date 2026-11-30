@@ -1,117 +1,116 @@
 name: Release
 
+# 只在 v* tag 上发布，产物由 package.yml 构建（与 main / 手动触发同一条路径，
+# 所以「main 上验过能编」与「发布出来的包」之间没有第二条构建流水线）。
+#
+# 流程：校验版本号 → 确认同 commit 的 CI 已绿 → 双平台打包 → 汇总 artifact +
+# SHA256SUMS → 建 Draft Release（人工检查后 Publish，重跑不会重复建 release）。
+#
+# 维护者步骤：
+#   1. 同步三处版本号：package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml
+#   2. 提交并推送 main，等 CI 全绿
+#   3. git tag v0.1.0 && git push origin v0.1.0
+#
+# 安全说明：tag 可能被任何有写权限的人打，所以发布前额外要求「同 commit 的 CI 成功」。
+
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
+
+# 同一 tag 重复推送/重跑时排队而不是互相取消：两轮都去改同一个 draft 只会打架。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
-
-# 发布流程（维护者）：
-#   1. 同步三处版本号：package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml
-#   2. git tag v0.1.0 && git push origin v0.1.0
-#   3. 本工作流自动构建 Windows/Linux 安装包（Windows 含 portable.exe）并创建 Draft Release，
-#      检查后人工 Publish。
-# version-guard 校验 tag 与三处版本严格一致，不一致则两个构建 job 均不启动。
+  contents: read
 
 jobs:
-  version-guard:
-    runs-on: ubuntu-latest
+  # ---- 版本一致性：tag / 三处 manifest 必须严格相等 ----
+  verify-version:
+    name: Verify version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Verify tag matches project version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 挡住「tag 打了但忘了改版本号」这类最常见的发布事故。
+      - name: Check tag matches manifests
         run: bash .github/scripts/check-tag-version.sh
 
-  windows-release:
-    needs: version-guard
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+  # ---- 发布门禁：同 commit 必须已有一轮成功的 CI ----
+  # 直接查 Actions API，不重复跑一遍测试（tag 与 main 的 commit 相同，结果可复用）。
+  gate:
+    name: Gate · CI green for commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          shared-key: windows-src-tauri
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build and upload release bundles
-        uses: tauri-apps/tauri-action@v0
+      - name: Require a successful CI run for this commit
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'CCR-UOJtool v__VERSION__'
-          releaseBody: 'See the assets to download this version and install.'
-          releaseDraft: true
-          prerelease: false
-
-      # portable.exe：裸 exe 已静态链接 vcruntime，仅依赖系统 WebView2
-      - name: Prepare portable executable
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          cp src-tauri/target/release/ccr-uojtool.exe "CCR-UOJtool_${VERSION}_x64-portable.exe"
+          set -euo pipefail
+          runs="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&status=completed&per_page=100" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
+          if [ "$runs" -eq 0 ]; then
+            echo "::error::no successful CI run for ${GITHUB_SHA}; wait for CI to pass before tagging"
+            exit 1
+          fi
+          echo "found ${runs} successful CI run(s) for ${GITHUB_SHA}"
 
-      # draft: true 为必需——复用 tauri-action 创建的 Draft 时不传会被自动 Publish
-      - name: Upload portable executable to draft release
+  # ---- 打包：复用 package.yml（同一套矩阵与系统依赖）----
+  package:
+    name: Build installers
+    needs: [verify-version, gate]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      artifact_prefix: CCR-UOJtool
+      upload_artifacts: true
+
+  # ---- 发布：汇总产物 + 校验和 → draft release ----
+  publish:
+    name: Publish draft release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          # 每个矩阵行一个 artifact，这里展平成一个目录再统一上传。
+          merge-multiple: true
+
+      # 下载站/学校内网分发时校验和比签名更现实；放同一个 release 里即可。
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -type f ! -name 'SHA256SUMS.txt' -print0 \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create draft release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_name }}
+          # 沿用旧发布的命名约定：CCR-UOJtool v0.1.0
+          name: CCR-UOJtool ${{ github.ref_name }}
+          # draft: true 为必需——草稿由人工确认后再 Publish；
+          # 重跑本 job 会覆盖同名 draft 的附件，不会重复建 release。
           draft: true
-          files: CCR-UOJtool_*_x64-portable.exe
-
-  linux-release:
-    needs: version-guard
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          shared-key: linux-src-tauri
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      # 与 ci.yml 相同的依赖清单：tauri 在 Linux 链接 webkit2gtk，AppImage 打包也需要
-      - name: Install Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build and upload release bundles
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'CCR-UOJtool v__VERSION__'
-          releaseBody: 'See the assets to download this version and install.'
-          releaseDraft: true
-          prerelease: false
+          generate_release_notes: true
+          files: dist/**/*

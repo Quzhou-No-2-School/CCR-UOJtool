@@ -49,20 +49,43 @@ npm install
 npm run tauri build
 ```
 
-构建产物位于 `src-tauri/target/release/bundle/` 下（`.deb`、`.AppImage` 等）。
+构建产物位于 `src-tauri/target/release/bundle/` 下（`.deb`、`.rpm`、`.AppImage` 等）。
+
+仓库根有 `rust-toolchain.toml`（pin 到 1.98.0），rustup 会自动使用该版本；本地跑
+`cargo fmt --check` / `cargo clippy` 与 CI 用的是同一套规则。
 
 ### 版本发布（维护者）
 
 1. 同步三处版本号：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`（三者必须一致）
-2. 提交后打 tag 并推送：
+2. 提交并推到 `main`，等 CI 全绿（发布工作流会检查同 commit 的 CI 结果）
+3. 打 tag 并推送：
 
    ```bash
    git tag v0.1.0
    git push origin v0.1.0
    ```
 
-3. Release 工作流自动校验版本一致性，构建 Windows / Linux 安装包，并创建 **Draft Release**
-4. 在 [Releases](../../releases) 页面检查草稿与附件，确认无误后点击 Publish
+4. Release 工作流依次：校验版本一致性 → 确认同 commit 的 CI 已绿 → 双平台打包
+   → 汇总附件并生成 `SHA256SUMS.txt` → 创建 **Draft Release**
+5. 在 [Releases](../../releases) 页面检查草稿与附件，确认无误后点击 Publish
+
+Windows 产物为 `.exe`（NSIS）、`.msi` 与 `*portable.exe`；Linux 产物为 `.deb`、`.rpm`
+与 `.AppImage`。
+
+### CI 与安全扫描
+
+| workflow | 触发 | 作用 |
+|---|---|---|
+| `ci.yml` | PR / push main / 手动 | 质量关（tsc、fmt、clippy）→ 双平台测试与引擎 e2e → release 编译 → 依赖审计 → 汇总 gate |
+| `package.yml` | ci / release 调用 | 打包双平台安装包，上传为 workflow artifact |
+| `release.yml` | `v*` tag | 版本校验 + CI 绿灯门禁 + 打包 + Draft Release |
+| `audit.yml` | PR / 每周一 | cargo-deny（advisory/许可证/来源）、npm audit（仅生产依赖）、PR 依赖审查 |
+| `codeql.yml` | PR / push main / 每周一 | Rust / TypeScript / Actions 三语言代码扫描 |
+| `dependabot-automerge.yml` | Dependabot PR | 开启 GitHub 原生 auto-merge，由 gate 检查把关后才合并 |
+
+分支保护只需勾选 `Gate · all checks` 一个必需检查；以后增删测试平台不必改保护规则。
+Dependabot 配置见 `.github/dependabot.yml`（npm / cargo / github-actions / rust-toolchain
+四类，每周检查一次）。
 
 ## 使用流程
 

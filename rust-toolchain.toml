@@ -1,0 +1,9 @@
+# 固定 Rust 工具链版本（README 要求 1.98+；edition 2024 需要 1.85+）。
+# 固定小版本而不是 stable：fmt 输出与 clippy 规则会随版本变化，
+# 让本地与 CI 用同一个版本，避免「本地绿、CI 红」。
+#
+# ci.yml / package.yml 用 dtolnay/rust-toolchain@stable 并按本文件安装同版本；
+# Dependabot 的 `rust-toolchain` 生态会每周为这里提 PR。
+[toolchain]
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]

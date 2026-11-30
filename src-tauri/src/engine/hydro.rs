@@ -371,7 +371,10 @@ mod tests {
         let mut archive = zip::ZipArchive::new(f).unwrap();
 
         // 恰有 9 个条目：yaml ×2 + config + 3×(in/out)，保留一层题名文件夹。
-        let mut names: Vec<String> = archive.file_names().map(|s| s.to_string()).collect();
+        let mut names: Vec<String> = archive
+            .file_names()
+            .map(|s| s.unwrap().to_string())
+            .collect();
         names.sort();
         let mut expected = vec![
             "A/problem.yaml".to_string(),
@@ -493,12 +496,15 @@ mod tests {
 
         let f = std::fs::File::open(item.zip_path.unwrap()).unwrap();
         let archive = zip::ZipArchive::new(f).unwrap();
-        let names: Vec<&str> = archive.file_names().collect();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|s| s.unwrap().to_string())
+            .collect();
         assert!(
-            !names.contains(&"C/testdata/checker"),
+            !names.iter().any(|n| n == "C/testdata/checker"),
             "二进制校验器不得进包，实际条目: {names:?}"
         );
         // 数据文件正常在包内
-        assert!(names.contains(&"C/testdata/1.in"));
+        assert!(names.iter().any(|n| n == "C/testdata/1.in"));
     }
 }

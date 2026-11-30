@@ -1,0 +1,45 @@
+# cargo-deny 规则：依赖审计（CI 的 audit workflow 使用）。
+#
+# 许可证白名单按本仓库 `cargo metadata` 的实际取值整理，主要是 MIT / Apache-2.0
+# 及其 SPDX 组合，另有 MPL-2.0（cssparser、selectors 等 Tauri 传递依赖）、
+# Unicode-3.0（icu_*）、Zlib、BSD-3-Clause 等宽松许可证。
+# 新增依赖若报未授权许可证，先确认条款再往 allow 里加，不要直接放宽。
+
+[advisories]
+yanked = "warn"
+# 只对工作区成员的依赖报「无人维护」；tauri 依赖图里的传递依赖我们既不能升级
+# 也不能替换，逐条 ignore 只会变成维护负担。显式写死，避免不同 cargo-deny 版本
+# 的默认值不同导致 CI 时红时绿。
+unmaintained = "workspace"
+
+[licenses]
+confidence-threshold = 0.93
+# 白名单按多平台依赖图整理；某个 crate 只在其他平台出现时，Linux 上「未使用」
+# 不应报警。
+unused-allowed-license = "allow"
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "ISC",
+  "MIT",
+  "MIT-0",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+[bans]
+# Tauri 的依赖图里同一 crate 多版本很常见，这里不据此阻断。
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,0 +1,75 @@
+name: Dependency audit
+
+# 依赖审计：三个维度，互不阻塞。
+#   cargo-deny       Rust 依赖的 advisory / 许可证 / 来源 / 重复版本（规则见 deny.toml）
+#   npm audit        只查生产依赖（devDependencies 不进入安装包）
+#   dependency-review 只看 PR 新增的依赖及其许可证/漏洞
+#
+# 由 ci.yml 以 workflow_call 调用（PR 上生效）；每周一定时重跑，
+# 以便在「没有代码改动」时也能发现新披露的 CVE。
+
+on:
+  workflow_call:
+  schedule:
+    # Mondays 03:00 UTC: catch advisories published after the last push.
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # 不编译项目，只读 Cargo.lock 与依赖元数据，所以不需要 tauri 的系统库。
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans sources licenses
+          manifest-path: src-tauri/Cargo.toml
+          arguments: --locked
+
+  npm-audit:
+    name: npm audit (production)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      # 只查生产依赖：Tauri 应用运行时只有 4 个 @tauri-apps 包。
+      # devDependencies 的告警交给 Dependabot，不在此处阻断（历史上全是 dev-only 传递依赖）。
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high

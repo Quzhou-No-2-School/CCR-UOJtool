@@ -47,6 +47,11 @@ pub fn import_zip_to_dir(zip_path: &Path, dest_root: &Path) -> Result<PathBuf, S
     let file = std::fs::File::open(zip_path)
         .map_err(|e| format!("打开 {} 失败：{e}", zip_path.display()))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("读取 zip 失败：{e}"))?;
+    // RUSTSEC-2026-0548：局部文件头与中央目录不一致的压缩包可能让「检查的名字」
+    // 与「解压出的名字」不同，导入前先整体校验，失败直接拒绝。
+    archive
+        .validate_header_consistency()
+        .map_err(|e| format!("zip 结构校验失败：{e}"))?;
     std::fs::create_dir_all(dest_root)
         .map_err(|e| format!("创建 {} 失败：{e}", dest_root.display()))?;
 
@@ -56,7 +61,10 @@ pub fn import_zip_to_dir(zip_path: &Path, dest_root: &Path) -> Result<PathBuf, S
             .by_index(i)
             .map_err(|e| format!("读取 zip 条目失败：{e}"))?;
         let Some(rel) = entry.enclosed_name() else {
-            return Err(format!("zip 内含不安全路径：{}", entry.name()));
+            return Err(format!(
+                "zip 内含不安全路径：{}",
+                String::from_utf8_lossy(entry.name_raw())
+            ));
         };
         let out_path = dest_root.join(rel);
         if entry.is_dir() {

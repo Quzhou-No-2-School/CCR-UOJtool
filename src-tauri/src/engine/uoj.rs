@@ -320,7 +320,10 @@ mod tests {
         let mut archive = zip::ZipArchive::new(f).unwrap();
 
         // 根层级恰有 problem.conf + 10×.in + 10×.out，无子目录。
-        let mut names: Vec<String> = archive.file_names().map(|s| s.to_string()).collect();
+        let mut names: Vec<String> = archive
+            .file_names()
+            .map(|s| s.unwrap().to_string())
+            .collect();
         names.sort();
         let mut expected = vec!["problem.conf".to_string()];
         for i in 1..=10 {
