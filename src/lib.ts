@@ -7,6 +7,7 @@ import type {
   ProblemDto,
   ProblemEditDto,
   ProblemEditState,
+  SubtaskDto,
 } from "./types";
 
 export function isConvertible(p: ProblemDto): boolean {
@@ -48,6 +49,18 @@ export function fmtRange(values: number[]): string {
   const min = Math.min(...values);
   const max = Math.max(...values);
   return min === max ? fmtNum(min) : `${fmtNum(min)}~${fmtNum(max)}`;
+}
+
+/** subtask 分值摘要，如 "2 个子任务 30/70"；无分组信息时返回 null。 */
+export function subtaskSummary(subtasks: readonly SubtaskDto[]): string | null {
+  if (!subtasks.length) return null;
+  const scores = subtasks.map((s) => s.score).join("/");
+  return `${subtasks.length} 个子任务 ${scores}`;
+}
+
+/** 后端只接受子任务分值合计为 100 的题；返回总分便于 UI 提示。 */
+export function scoreTotal(subtasks: readonly SubtaskDto[]): number {
+  return subtasks.reduce((sum, s) => sum + s.score, 0);
 }
 
 /** 默认编辑值取引擎推断：target_id=题名、time/mem=各点最大值上取整。

@@ -69,6 +69,15 @@ pub fn export_contest(
             continue;
         }
 
+        // 子任务分值合计 ≠ 100：拒绝导出该题（错误进报告，不阻塞其他题）。
+        if let Some(err) = p.score_error() {
+            let mut rep = base_report(p, "skipped");
+            rep.skipped = true;
+            rep.errors.push(err);
+            items.push(rep);
+            continue;
+        }
+
         let (uoj_opts, hydro_opts, sanitize_warnings) = build_target_options(edit, &p.name);
 
         if matches!(target, Target::Uoj | Target::Both) {

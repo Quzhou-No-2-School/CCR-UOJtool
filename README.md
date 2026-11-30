@@ -90,7 +90,7 @@ Dependabot 配置见 `.github/dependabot.yml`（npm / cargo / github-actions / r
 ## 使用流程
 
 1. **打开比赛**：点击"打开比赛目录"选择 CCR-Plus 的比赛目录，或点击"导入比赛 zip"选择打包好的比赛 zip。
-2. **检查每题映射**：左侧题目列表逐题查看题目类型、测试点数量、时限/内存范围与校验器；右侧可修改题号、统一时限/内存、校验器。有异常的题（如各测试点时限不一致、子任务分值不均匀）会显示琥珀色警告；提交答案题/交互题会置灰并标注"V1 不支持转换"。
+2. **检查每题映射**：左侧题目列表逐题查看题目类型、测试点数量、时限/内存范围、子任务分值与校验器；右侧可修改题号、统一时限/内存、校验器。有异常的题（如各测试点时限不一致、子任务分值合计 ≠ 100）会显示警告——合计不等于 100 的题在导出时会被拒绝，需先在 CCR 中修正；提交答案题/交互题会置灰并标注"V1 不支持转换"。
 3. **选择导出格式**：UOJ / Hydro / 两者。
 4. **导出 zip**：选择输出目录，导出完成后在报告对话框中逐题确认 zip 路径与警告信息。
 5. **上传 OJ**：登录 UOJ / Hydro 管理后台，逐题上传对应的 zip 数据包。
@@ -141,6 +141,10 @@ CCR-Plus 比赛目录（或其 zip 打包）：
 | `time_limit` | 时限（秒，整数）；各测试点不一致时取最大值并上取整 |
 | `memory_limit` | 内存限制（MB） |
 | `output_limit` | 输出限制（MB），固定 `64` |
+| `n_subtasks` | 子任务数量（按 `.prb` 原样保留） |
+| `subtask_end_<t>` | 第 t 个子任务最后一个测试点的全局编号（从 1 起） |
+| `subtask_score_<t>` | 第 t 个子任务的满分 |
+| `subtask_type_<t>` | 固定 `min`：子任务内各点得分率取最小 × 子任务满分，与 CCR 判分一致 |
 
 ### Hydro 格式
 
@@ -165,7 +169,8 @@ zip 内保留一层题名文件夹：
 | `memory` | 内存限制（MB） |
 | `filename` | 文件 IO 前缀（来自 CCR 的 `<task input>`，去掉 `.in`；标准 IO 则无此项） |
 | `checker_type` | CCR `fulltext` 映射为 `default`；有自定义校验器源码时为 `ccr`（Hydro 内置支持，可直接复用） |
-| `cases` | 显式列出每个测试点的 input/output |
+| `subtasks` | 按 CCR 子任务分组输出，每项 `id`/`score`/`type: min`/`cases`；`type: min` 与 CCR 判分语义一致 |
+| `cases` | 仅在题目没有分组信息时使用（平铺列出每个测试点） |
 
 ## 格式映射总表
 
@@ -177,13 +182,14 @@ zip 内保留一层题名文件夹：
 | `<task input="A.in">` | `input_pre` = 题名（UI 可改），`input_suf in` | `filename: A`（去掉 `.in`） |
 | `checker=fulltext` | `use_builtin_checker lcmp` | `checker_type: default` |
 | 自定义校验器 | 警告：接口不兼容，需人工改写 testlib checker | 有源码则复制 + `checker_type: ccr`；否则警告 |
-| subtask 分值 | 等分 100/N（非均匀时警告） | `cases` 平铺（V1 不映射 subtask） |
+| subtask 分值 | `n_subtasks` / `subtask_end_<t>` / `subtask_score_<t>` / `subtask_type_<t> min`（按 `.prb` 原样保留） | `subtasks:` 每项 `id`/`score`/`type: min`/`cases` |
+| subtask 分值合计 ≠ 100 | 报告错误并跳过该题 | 同左 |
 | ANS/INT 题 | 跳过 + 警告 | 跳过 + 警告 |
 | `.prb` 不存在 | 降级为传统题 + 警告 | 同左 |
 
 ## 已知限制与未来工作
 
-- 不映射 Hydro subtask 分值（D8）——数据在 `.prb` 中已有，未来可加 `subtasks:` 输出
+- subtask 分组按 `.prb` 原样导出（UOJ `subtask_type min` / Hydro `subtasks[].type: min`）；子任务分值合计必须为 100，否则拒绝导出该题
 - 不生成/推断 std.cpp、val.cpp（UOJ hack 功能需人工补充）
 - 题面不转换（D10）；Hydro 仅占位模板
 - UOJ 自定义校验器无法自动转换（接口不同，0.7 表）

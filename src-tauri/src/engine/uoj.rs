@@ -95,7 +95,28 @@ pub fn build_problem_conf(p: &Problem, opts: &UojOptions) -> (String, Vec<String
          output_limit 64\n",
         name = display_name
     );
+    let conf = conf + &subtask_conf(p);
     (conf, warnings)
+}
+
+/// UOJ 子任务配置块。
+///
+/// CCR 的子任务判分是「子任务内各点得分率取最小 × 子任务分值」
+/// （`basejudger.cpp:520`），与 UOJ `subtask_type min` 完全等价
+/// （`SubtaskInfo::add_point_info`：`scale_score(min(scr), full_score)`），
+/// 因此按 `.prb` 的分组原样输出，不再让 UOJ 按 `100/N` 等分。
+fn subtask_conf(p: &Problem) -> String {
+    if p.subtasks.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("n_subtasks {}\n", p.subtasks.len());
+    for (t, sub) in p.subtasks.iter().enumerate() {
+        let t = t + 1;
+        out.push_str(&format!("subtask_end_{t} {}\n", sub.case_end));
+        out.push_str(&format!("subtask_score_{t} {}\n", sub.score));
+        out.push_str(&format!("subtask_type_{t} min\n"));
+    }
+    out
 }
 
 /// 上取整为整数，非整数时附加警告。
@@ -122,6 +143,10 @@ pub fn export_problem_uoj(
             skipped: true,
             warnings: vec![format!("{}，V1 不支持转换，已跳过", p.kind.display_name())],
         });
+    }
+    // 子任务分值合计 ≠ 100：拒绝导出，避免 OJ 侧满分与 CCR 不一致。
+    if let Some(err) = p.score_error() {
+        return Err(EngineError::Other(err));
     }
 
     let display_name = opts.target_id.as_deref().unwrap_or(&p.name).to_string();
@@ -156,7 +181,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn problem_with(name: &str, times: &[f64], mems: &[f64]) -> Problem {
-        let cases = times
+        let cases: Vec<crate::engine::model::TestCase> = times
             .iter()
             .enumerate()
             .map(|(i, &t)| crate::engine::model::TestCase {
@@ -167,6 +192,15 @@ mod tests {
                 score: 10,
             })
             .collect();
+        let subtasks = if cases.is_empty() {
+            Vec::new()
+        } else {
+            vec![crate::engine::model::Subtask {
+                score: 100,
+                case_start: 0,
+                case_end: cases.len(),
+            }]
+        };
         Problem {
             name: name.to_string(),
             kind: crate::engine::model::ProblemKind::Traditional,
@@ -175,6 +209,7 @@ mod tests {
             checker: Some("fulltext".to_string()),
             custom_checker: None,
             cases,
+            subtasks,
             warnings: Vec::new(),
             prb_found: true,
         }
@@ -198,7 +233,11 @@ mod tests {
              output_suf out\n\
              time_limit 1\n\
              memory_limit 128\n\
-             output_limit 64\n"
+             output_limit 64\n\
+             n_subtasks 1\n\
+             subtask_end_1 10\n\
+             subtask_score_1 100\n\
+             subtask_type_1 min\n"
         );
     }
 
@@ -262,6 +301,90 @@ mod tests {
         assert!(warnings.iter().any(|w| w.contains("自定义校验器")));
     }
 
+    /// 30/70 两点、每点 1 分的非均匀子任务 → 逐项写出 min 子任务，
+    /// 不再让 UOJ 按 100/N 等分。
+    fn problem_grouped() -> Problem {
+        let mut p = problem_with("C", &[1.0, 1.0], &[128.0, 128.0]);
+        p.cases[0].score = 30;
+        p.cases[1].score = 70;
+        p.subtasks = vec![
+            crate::engine::model::Subtask {
+                score: 30,
+                case_start: 0,
+                case_end: 1,
+            },
+            crate::engine::model::Subtask {
+                score: 70,
+                case_start: 1,
+                case_end: 2,
+            },
+        ];
+        p
+    }
+
+    #[test]
+    fn conf_emits_min_subtask_block() {
+        let p = problem_grouped();
+        let (conf, warnings) = build_problem_conf(&p, &UojOptions::default());
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+        assert!(conf.contains("n_subtasks 2\n"), "{conf}");
+        assert!(conf.contains("subtask_end_1 1\n"));
+        assert!(conf.contains("subtask_end_2 2\n"));
+        assert!(conf.contains("subtask_score_1 30\n"));
+        assert!(conf.contains("subtask_score_2 70\n"));
+        assert!(conf.contains("subtask_type_1 min\n"));
+        assert!(conf.contains("subtask_type_2 min\n"));
+        // 子任务块追加在既有键之后，基础字段不受影响。
+        assert!(conf.contains("n_tests 2\n"));
+    }
+
+    /// 一个子任务含多点时 subtask_end 指向该组最后一点的下标。
+    #[test]
+    fn subtask_end_uses_global_case_index() {
+        let mut p = problem_with("G", &[1.0; 3], &[128.0; 3]);
+        p.cases.iter_mut().for_each(|c| c.score = 30);
+        p.subtasks = vec![
+            crate::engine::model::Subtask {
+                score: 30,
+                case_start: 0,
+                case_end: 2,
+            },
+            crate::engine::model::Subtask {
+                score: 70,
+                case_start: 2,
+                case_end: 3,
+            },
+        ];
+        let (conf, _) = build_problem_conf(&p, &UojOptions::default());
+        assert!(conf.contains("subtask_end_1 2\n"));
+        assert!(conf.contains("subtask_end_2 3\n"));
+        assert!(conf.contains("subtask_score_1 30\n"));
+        assert!(conf.contains("subtask_score_2 70\n"));
+    }
+
+    #[test]
+    fn export_refuses_when_subtask_total_is_not_100() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut p, contest_path) = fixture_on_disk(&tmp, "C", 2);
+        p.subtasks = vec![
+            crate::engine::model::Subtask {
+                score: 30,
+                case_start: 0,
+                case_end: 1,
+            },
+            crate::engine::model::Subtask {
+                score: 50,
+                case_start: 1,
+                case_end: 2,
+            },
+        ];
+        let out_dir = tmp.path().join("out");
+        let err = export_problem_uoj(&p, &contest_path, &out_dir, &UojOptions::default())
+            .expect_err("分值合计 80 应拒绝导出");
+        assert!(err.to_string().contains("80"), "实际: {err}");
+        assert!(!out_dir.join("C.zip").exists());
+    }
+
     #[test]
     fn map_checker_fulltext_to_lcmp() {
         assert_eq!(map_checker("fulltext"), "lcmp");
@@ -299,6 +422,11 @@ mod tests {
             checker: Some("fulltext".to_string()),
             custom_checker: None,
             cases,
+            subtasks: vec![crate::engine::model::Subtask {
+                score: 100,
+                case_start: 0,
+                case_end: n,
+            }],
             warnings: vec!["解析阶段警告样例".to_string()],
             prb_found: true,
         };
