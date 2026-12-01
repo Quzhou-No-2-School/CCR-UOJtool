@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
 
       # 不编译项目，只读 Cargo.lock 与依赖元数据，所以不需要 tauri 的系统库。
-      - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories bans sources licenses
           manifest-path: src-tauri/Cargo.toml
