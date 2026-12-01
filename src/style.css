@@ -263,6 +263,13 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 
 .case-table .arrow { color: var(--muted); }
 
+/* 子任务分值单元格纵向合并：淡色底，便于看出分组边界。 */
+.case-table td.subtask-score {
+  background: var(--hover);
+  font-weight: 600;
+  vertical-align: top;
+}
+
 /* ---------- 警告 / 错误列表 ---------- */
 
 .warn-list,

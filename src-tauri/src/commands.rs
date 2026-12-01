@@ -1,7 +1,7 @@
 //! Tauri IPC 命令层：把引擎能力暴露给 Web 前端（参数/返回值全部 serde JSON）。
 
 use crate::engine::ccr::{ScanOptions, scan_contest as engine_scan_contest};
-use crate::engine::model::{Contest, ContestDto, ProblemDto, TestCaseDto};
+use crate::engine::model::{Contest, ContestDto, ProblemDto, SubtaskDto, TestCaseDto};
 use crate::engine::{ExportOptions, ExportReport, export_contest, parse_target};
 use std::path::{Path, PathBuf};
 
@@ -31,11 +31,19 @@ pub fn contest_to_dto(contest: &Contest) -> ContestDto {
                         score: c.score,
                     })
                     .collect(),
+                subtasks: p
+                    .subtasks
+                    .iter()
+                    .map(|s| SubtaskDto {
+                        score: s.score,
+                        case_start: s.case_start,
+                        case_end: s.case_end,
+                    })
+                    .collect(),
                 warnings: p.warnings.clone(),
                 prb_found: p.prb_found,
                 max_time: p.max_time(),
                 max_mem: p.max_mem(),
-                uniform_score: p.uniform_score(),
             })
             .collect(),
     }

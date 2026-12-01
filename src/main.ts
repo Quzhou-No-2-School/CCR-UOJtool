@@ -10,6 +10,8 @@ import {
   fmtRange,
   isConvertible,
   kindLabel,
+  scoreTotal,
+  subtaskSummary,
   targetLabel,
   validateEdits,
 } from "./lib";
@@ -119,8 +121,14 @@ function renderProblemList(): void {
     meta.appendChild(el("span", undefined, `内存 ${fmtRange(p.cases.map((c) => c.memory_limit))}MB`));
     card.appendChild(meta);
 
+    const subtasks = subtaskSummary(p.subtasks);
+    if (subtasks !== null) meta.appendChild(el("span", undefined, subtasks));
+
     const extra = el("div", "card-extra");
     extra.appendChild(el("span", "card-checker", `checker: ${p.custom_checker ?? p.checker ?? "无"}`));
+    if (p.cases.length > 0 && scoreTotal(p.subtasks) !== 100) {
+      extra.appendChild(badge("badge-err", `分值合计 ${scoreTotal(p.subtasks)} ≠ 100`));
+    }
     if (!conv) extra.appendChild(badge("badge-unsupported", "V1 不支持转换"));
     if (p.warnings.length > 0) extra.appendChild(badge("badge-warn", `⚠ ${p.warnings.length}`));
     card.appendChild(extra);
@@ -146,16 +154,33 @@ function appendCaseTable(sec: HTMLElement, p: ProblemDto, targetIdForNames: stri
   const tbody = el("tbody");
   const thead = el("thead");
   const hr = el("tr");
-  for (const h of ["#", "输入文件", "输出文件"]) hr.appendChild(el("th", undefined, h));
+  for (const h of ["子任务分值", "#", "输入文件", "输出文件"]) {
+    hr.appendChild(el("th", undefined, h));
+  }
   if (targetIdForNames !== null) {
     hr.appendChild(el("th", undefined, "UOJ 文件名 (in/out)"));
     hr.appendChild(el("th", undefined, "Hydro 文件名 (in/out)"));
   }
-  for (const h of ["时限 (s)", "内存 (MB)", "分值"]) hr.appendChild(el("th", undefined, h));
+  for (const h of ["时限 (s)", "内存 (MB)"]) hr.appendChild(el("th", undefined, h));
   thead.appendChild(hr);
+
+  // 每个测试点 → 所属子任务（下标区间 [case_start, case_end)）。
+  const subtaskOf = (index: number) =>
+    p.subtasks.find((s) => index >= s.case_start && index < s.case_end);
 
   p.cases.forEach((c, i) => {
     const tr = el("tr");
+    const sub = subtaskOf(i);
+    if (sub && i === sub.case_start) {
+      // 子任务分值只在该组首行显示，纵向合并到组尾（与 CCR 测试点表格一致）。
+      const span = Math.min(sub.case_end, p.cases.length) - i;
+      const td = el("td", "num subtask-score", String(sub.score));
+      td.rowSpan = span;
+      tr.appendChild(td);
+    } else if (!sub) {
+      // 兜底：该点不属于任何子任务时仍占一格，避免列错位。
+      tr.appendChild(el("td", "num", String(c.score)));
+    }
     tr.appendChild(el("td", "num", String(i + 1)));
     tr.appendChild(el("td", undefined, c.in_file));
     tr.appendChild(el("td", undefined, c.out_file));
@@ -171,7 +196,6 @@ function appendCaseTable(sec: HTMLElement, p: ProblemDto, targetIdForNames: stri
     }
     tr.appendChild(el("td", "num", fmtNum(c.time_limit)));
     tr.appendChild(el("td", "num", fmtNum(c.memory_limit)));
-    tr.appendChild(el("td", "num", String(c.score)));
     tbody.appendChild(tr);
   });
 
@@ -278,6 +302,21 @@ function renderDetail(): void {
   enabledRow.appendChild(enabledLabel);
   form.appendChild(enabledRow);
   sec.appendChild(form);
+
+  const summary = subtaskSummary(p.subtasks);
+  if (summary !== null) {
+    const total = scoreTotal(p.subtasks);
+    const ok = p.cases.length === 0 || total === 100;
+    sec.appendChild(
+      el(
+        "p",
+        ok ? "card-checker" : "unsupported-note",
+        ok
+          ? `${summary}，按 CCR 配置原样导出（UOJ subtask_type min / Hydro subtasks type min）。`
+          : `${summary}，合计 ${total} ≠ 100：导出时该题会被拒绝，请先在 CCR 中调整子任务分值。`,
+      ),
+    );
+  }
 
   sec.appendChild(
     el(

@@ -2,8 +2,8 @@
 
 use crate::engine::discover::discover_cases;
 use crate::engine::model::{
-    CHECKER_SOURCE_EXTS, Contest, Problem, ProblemKind, TestCase, is_checker_source,
-    is_safe_file_name,
+    CHECKER_SOURCE_EXTS, Contest, FULL_SCORE, Problem, ProblemKind, Subtask, TestCase,
+    is_checker_source, is_safe_file_name,
 };
 use crate::engine::prb::{parse_prb, strip_extension};
 use std::collections::HashSet;
@@ -121,8 +121,10 @@ fn build_from_prb(name: &str, dir: &Path, opts: &ScanOptions) -> Problem {
             warnings.extend(checker_warnings);
 
             let mut cases = Vec::new();
+            let mut subtasks = Vec::new();
             let mut listed: HashSet<String> = HashSet::new();
             for (score, points) in &cfg.subtasks {
+                let start = cases.len();
                 for pt in points {
                     // 终审 I1：拒绝路径穿越 / 绝对路径 / 反斜杠文件名，防目录外文件外泄。
                     if !is_safe_file_name(&pt.in_file) || !is_safe_file_name(&pt.out_file) {
@@ -150,6 +152,19 @@ fn build_from_prb(name: &str, dir: &Path, opts: &ScanOptions) -> Problem {
                         score: *score,
                     });
                 }
+                // 子任务区间按实际收录的测试点计算（非法/缺失的点已被跳过）。
+                let end = cases.len();
+                if end > start {
+                    subtasks.push(Subtask {
+                        score: *score,
+                        case_start: start,
+                        case_end: end,
+                    });
+                } else if !points.is_empty() {
+                    warnings.push(format!(
+                        "子任务（分值 {score}）没有有效测试点，已忽略该子任务"
+                    ));
+                }
             }
             // discover 配对成功但 `.prb` 未列出的文件 → 警告（不加入用例）。
             for (in_file, _) in &pairs {
@@ -167,10 +182,11 @@ fn build_from_prb(name: &str, dir: &Path, opts: &ScanOptions) -> Problem {
                 checker: cfg.checker,
                 custom_checker,
                 cases,
+                subtasks,
                 warnings,
                 prb_found: true,
             };
-            warn_if_uneven(&mut problem);
+            warn_if_score_mismatch(&mut problem);
             problem
         }
         Err(e) => {
@@ -202,7 +218,7 @@ fn build_degraded(name: &str, dir: &Path, opts: &ScanOptions) -> Problem {
         rem -= 1;
     }
 
-    let cases = pairs
+    let cases: Vec<TestCase> = pairs
         .iter()
         .enumerate()
         .map(|(k, (in_path, out_path))| TestCase {
@@ -211,6 +227,16 @@ fn build_degraded(name: &str, dir: &Path, opts: &ScanOptions) -> Problem {
             time_limit: opts.default_time,
             memory_limit: opts.default_mem,
             score: scores[k] as u32,
+        })
+        .collect();
+    // 与 CCR `Problem::ResetTestCases()` 一致：每个测试点单独成一个子任务。
+    let subtasks: Vec<Subtask> = scores
+        .iter()
+        .enumerate()
+        .map(|(k, &score)| Subtask {
+            score: score as u32,
+            case_start: k,
+            case_end: k + 1,
         })
         .collect();
 
@@ -222,19 +248,24 @@ fn build_degraded(name: &str, dir: &Path, opts: &ScanOptions) -> Problem {
         checker: Some("fulltext".to_string()),
         custom_checker: find_custom_checker_source(dir),
         cases,
+        subtasks,
         warnings,
         prb_found: false,
     };
-    warn_if_uneven(&mut problem);
+    warn_if_score_mismatch(&mut problem);
     problem
 }
 
-/// subtask 分值非均匀时追加警告（决策 D8：UOJ 只能等分）。
-fn warn_if_uneven(problem: &mut Problem) {
-    if !problem.uniform_score() {
-        problem
-            .warnings
-            .push("非均匀子任务分值：UOJ 导出将按 100/N 等分".to_string());
+/// 子任务分值合计不等于满分时追加警告：导出阶段会拒绝该题（用户需先修正 .prb）。
+fn warn_if_score_mismatch(problem: &mut Problem) {
+    if problem.cases.is_empty() {
+        return;
+    }
+    let total = problem.score_total();
+    if total != FULL_SCORE {
+        problem.warnings.push(format!(
+            "子任务分值合计 {total} ≠ {FULL_SCORE}，导出时将被拒绝，请先在 CCR 中调整"
+        ));
     }
 }
 

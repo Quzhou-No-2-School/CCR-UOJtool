@@ -34,7 +34,11 @@ fn problem_a_uniform_fulltext() {
     let a = &contest.problems[0];
     assert_eq!(a.kind, ProblemKind::Traditional);
     assert_eq!(a.cases.len(), 10);
-    assert!(a.uniform_score());
+    // 单一 subtask(100 分) 含 10 点 → 一个子任务覆盖全部测试点。
+    assert_eq!(a.subtasks.len(), 1);
+    assert_eq!(a.subtasks[0].score, 100);
+    assert_eq!(a.subtasks[0].case_start, 0);
+    assert_eq!(a.subtasks[0].case_end, 10);
     assert_eq!(a.max_time(), 1.0);
     assert_eq!(a.max_mem(), 128.0);
     assert_eq!(a.checker.as_deref(), Some("fulltext"));
@@ -43,7 +47,7 @@ fn problem_a_uniform_fulltext() {
     // 测试点路径相对 data/A/，且按数字感知排序
     assert_eq!(a.cases[0].in_file, Path::new("A1.in"));
     assert_eq!(a.cases[9].in_file, Path::new("A10.in"));
-    assert_eq!(a.cases[0].score, 10);
+    assert_eq!(a.cases[0].score, 100);
 }
 
 #[test]
@@ -68,8 +72,12 @@ fn problem_c_custom_checker_and_uneven_warning() {
     let contest = scan_contest(tmp.path(), &opts()).unwrap();
     let c = &contest.problems[2];
     assert_eq!(c.custom_checker.as_deref(), Some("checker.cpp"));
-    assert!(!c.uniform_score());
-    assert!(c.warnings.iter().any(|w| w.contains("非均匀")));
+    // 30/70 两个单点子任务按原样保留，不再拍平。
+    let scores: Vec<u32> = c.subtasks.iter().map(|s| s.score).collect();
+    assert_eq!(scores, vec![30, 70]);
+    assert_eq!(c.score_total(), 100);
+    assert_eq!(c.score_error(), None);
+    assert!(c.warnings.is_empty(), "warnings: {:?}", c.warnings);
     assert_eq!(c.cases.len(), 2);
 }
 
@@ -99,6 +107,9 @@ fn degrades_when_prb_missing() {
     assert_eq!(c.cases[0].time_limit, 1.0);
     assert_eq!(c.cases[0].memory_limit, 128.0);
     assert_eq!(c.cases[0].in_file, Path::new("C1.in"));
+    // 降级题与 CCR ResetTestCases 一致：每点一个 50 分子任务。
+    assert_eq!(c.subtasks.len(), 2);
+    assert_eq!(c.score_total(), 100);
 }
 
 #[test]

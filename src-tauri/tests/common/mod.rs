@@ -40,7 +40,7 @@ fn write_pair(dir: &Path, in_name: &str, out_name: &str) {
     fs::write(dir.join(out_name), format!("{out_name}\n")).unwrap();
 }
 
-/// A：传统题，单一 subtask(score=10) 含 10 点，每点 1s/128MB，fulltext。
+/// A：传统题，单一 subtask(score=100) 含 10 点，每点 1s/128MB，fulltext。
 fn build_problem_a(data: &Path) {
     let dir = data.join("A");
     fs::create_dir_all(&dir).unwrap();
@@ -65,7 +65,7 @@ fn build_problem_a(data: &Path) {
         <language cmd="fpc %1.pas" file="%1.pas" time="10"/>
     </source>
     <task input="A.in" output="A.out" checker="fulltext" time="10">
-        <subtask score="10">
+        <subtask score="100">
 {points}        </subtask>
     </task>
 </problem>
@@ -102,7 +102,7 @@ fn build_problem_b(data: &Path) {
         <language cmd="g++ -o %2 %1.cpp -lm -static" file="%1.cpp" time="10"/>
     </source>
     <task input="B.in" output="B.out" checker="fulltext" time="10">
-        <subtask score="20">
+        <subtask score="100">
 {points}        </subtask>
     </task>
 </problem>

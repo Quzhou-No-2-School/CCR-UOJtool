@@ -8,6 +8,8 @@ import {
   fmtRange,
   isConvertible,
   kindLabel,
+  scoreTotal,
+  subtaskSummary,
   targetLabel,
   validateEdits,
 } from "../src/lib";
@@ -38,7 +40,7 @@ function mkProblem(overrides: Partial<ProblemDto> = {}): ProblemDto {
     prb_found: true,
     max_time: 1,
     max_mem: 128,
-    uniform_score: true,
+    subtasks: [{ score: 100, case_start: 0, case_end: 1 }],
     ...overrides,
   };
 }
@@ -93,6 +95,25 @@ describe("标签函数", () => {
 });
 
 // ---- 编辑状态 ----
+
+describe("subtaskSummary / scoreTotal", () => {
+  it("无分组信息返回 null", () => expect(subtaskSummary([])).toBeNull());
+  it("单一子任务显示分值", () => {
+    expect(subtaskSummary([{ score: 100, case_start: 0, case_end: 10 }])).toBe("1 个子任务 100");
+  });
+  it("多个子任务用斜杠连接分值", () => {
+    const subs = [
+      { score: 30, case_start: 0, case_end: 1 },
+      { score: 70, case_start: 1, case_end: 2 },
+    ];
+    expect(subtaskSummary(subs)).toBe("2 个子任务 30/70");
+    expect(scoreTotal(subs)).toBe(100);
+  });
+  it("scoreTotal 求和，空数组为 0", () => {
+    expect(scoreTotal([])).toBe(0);
+    expect(scoreTotal([{ score: 30, case_start: 0, case_end: 1 }])).toBe(30);
+  });
+});
 
 describe("defaultEdit", () => {
   it("有测试点时取各点最大值上取整", () => {

@@ -4,6 +4,13 @@
 /** CCR 题目类型（对应 `.prb` 根节点 `type` 属性）。 */
 export type ProblemKind = "Traditional" | "AnswersOnly" | "Interactive" | "Unknown";
 
+/** 子任务（model.rs `SubtaskDto`，测试点下标区间 `[case_start, case_end)`）。 */
+export interface SubtaskDto {
+  score: number;
+  case_start: number;
+  case_end: number;
+}
+
 /** 单个测试点（model.rs `TestCaseDto`，文件相对 `data/<题名>/`）。 */
 export interface TestCaseDto {
   in_file: string;
@@ -12,7 +19,7 @@ export interface TestCaseDto {
   time_limit: number;
   /** 内存限制（MB）。 */
   memory_limit: number;
-  /** 所属 subtask 分值。 */
+  /** 所属 subtask 的分值（同一 subtask 内各测试点相同）。 */
   score: number;
 }
 
@@ -35,7 +42,8 @@ export interface ProblemDto {
   max_time: number;
   /** 统一内存（MB，各点最大值）。 */
   max_mem: number;
-  uniform_score: boolean;
+  /** 子任务分组（分值与测试点下标区间）。 */
+  subtasks: SubtaskDto[];
 }
 
 /** 一场比赛（model.rs `ContestDto`）。 */

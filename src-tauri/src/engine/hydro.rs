@@ -96,10 +96,26 @@ pub fn build_config_yaml(p: &Problem, opts: &HydroOptions) -> (String, Vec<Strin
     if let Some(line) = checker_line {
         yaml.push_str(&line);
     }
-    yaml.push_str("cases:\n");
-    for (i, _) in p.cases.iter().enumerate() {
-        yaml.push_str(&format!("  - input: {}.in\n", i + 1));
-        yaml.push_str(&format!("    output: {}.out\n", i + 1));
+    // 子任务分组：CCR 的「子任务内取最小得分率 × 子任务分值」等价于 Hydro
+    // `type: min`（hydrojudge `flow.ts` 的 Score.min），逐项写出 score 与 cases。
+    if p.subtasks.is_empty() {
+        yaml.push_str("cases:\n");
+        for i in 0..p.cases.len() {
+            yaml.push_str(&format!("  - input: {}.in\n", i + 1));
+            yaml.push_str(&format!("    output: {}.out\n", i + 1));
+        }
+    } else {
+        yaml.push_str("subtasks:\n");
+        for (t, sub) in p.subtasks.iter().enumerate() {
+            yaml.push_str(&format!("  - id: {}\n", t + 1));
+            yaml.push_str(&format!("    score: {}\n", sub.score));
+            yaml.push_str("    type: min\n");
+            yaml.push_str("    cases:\n");
+            for i in sub.case_start..sub.case_end {
+                yaml.push_str(&format!("      - input: {}.in\n", i + 1));
+                yaml.push_str(&format!("        output: {}.out\n", i + 1));
+            }
+        }
     }
     (yaml, warnings)
 }
@@ -135,6 +151,10 @@ pub fn export_problem_hydro(
             skipped: true,
             warnings: vec![format!("{}，V1 不支持转换，已跳过", p.kind.display_name())],
         });
+    }
+    // 子任务分值合计 ≠ 100：拒绝导出，避免 OJ 侧满分与 CCR 不一致。
+    if let Some(err) = p.score_error() {
+        return Err(EngineError::Other(err));
     }
 
     let display_name = opts.target_id.as_deref().unwrap_or(&p.name).to_string();
@@ -197,7 +217,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn problem_with(name: &str, times: &[f64], mems: &[f64], in_file: Option<&str>) -> Problem {
-        let cases = times
+        let cases: Vec<TestCase> = times
             .iter()
             .enumerate()
             .map(|(i, &t)| TestCase {
@@ -208,6 +228,15 @@ mod tests {
                 score: 10,
             })
             .collect();
+        let subtasks = if cases.is_empty() {
+            Vec::new()
+        } else {
+            vec![crate::engine::model::Subtask {
+                score: 100,
+                case_start: 0,
+                case_end: cases.len(),
+            }]
+        };
         Problem {
             name: name.to_string(),
             kind: ProblemKind::Traditional,
@@ -216,6 +245,7 @@ mod tests {
             checker: Some("fulltext".to_string()),
             custom_checker: None,
             cases,
+            subtasks,
             warnings: Vec::new(),
             prb_found: true,
         }
@@ -227,15 +257,11 @@ mod tests {
         let (yaml, warnings) = build_config_yaml(&a, &HydroOptions::default());
         assert!(warnings.is_empty(), "warnings: {warnings:?}");
         let mut expected = String::from(
-            "type: default\n\
-             time: 1000\n\
-             memory: 128\n\
-             filename: A\n\
-             checker_type: default\n\
-             cases:\n",
+            "type: default\ntime: 1000\nmemory: 128\nfilename: A\nchecker_type: default\n\
+             subtasks:\n  - id: 1\n    score: 100\n    type: min\n    cases:\n",
         );
         for i in 1..=10 {
-            expected.push_str(&format!("  - input: {i}.in\n    output: {i}.out\n"));
+            expected.push_str(&format!("      - input: {i}.in\n        output: {i}.out\n"));
         }
         assert_eq!(yaml, expected);
     }
@@ -291,6 +317,85 @@ mod tests {
         let (yaml, _) = build_config_yaml(&a, &HydroOptions::default());
         assert!(yaml.contains("checker_type: default\n"));
         assert!(!yaml.contains("checker: "));
+    }
+
+    /// 30/70 两点 → Hydro 两个 min 子任务，各带自己的 cases。
+    #[test]
+    fn config_yaml_emits_min_subtasks() {
+        let mut c = problem_with("C", &[1.0, 1.0], &[128.0, 128.0], Some("C.in"));
+        c.cases[0].score = 30;
+        c.cases[1].score = 70;
+        c.subtasks = vec![
+            crate::engine::model::Subtask {
+                score: 30,
+                case_start: 0,
+                case_end: 1,
+            },
+            crate::engine::model::Subtask {
+                score: 70,
+                case_start: 1,
+                case_end: 2,
+            },
+        ];
+        let (yaml, warnings) = build_config_yaml(&c, &HydroOptions::default());
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+        let expected = "subtasks:\n\
+             \x20 - id: 1\n    score: 30\n    type: min\n    cases:\n\
+             \x20     - input: 1.in\n        output: 1.out\n\
+             \x20 - id: 2\n    score: 70\n    type: min\n    cases:\n\
+             \x20     - input: 2.in\n        output: 2.out\n";
+        assert!(yaml.contains(expected), "实际:\n{yaml}");
+        assert!(!yaml.contains("\ncases:\n"));
+    }
+
+    /// 一个子任务含多点：cases 全部挂在该子任务下。
+    #[test]
+    fn subtask_groups_multiple_cases() {
+        let mut p = problem_with("G", &[1.0; 3], &[128.0; 3], None);
+        p.cases.iter_mut().for_each(|c| c.score = 30);
+        p.subtasks = vec![
+            crate::engine::model::Subtask {
+                score: 30,
+                case_start: 0,
+                case_end: 2,
+            },
+            crate::engine::model::Subtask {
+                score: 70,
+                case_start: 2,
+                case_end: 3,
+            },
+        ];
+        let (yaml, _) = build_config_yaml(&p, &HydroOptions::default());
+        let first = yaml.find("id: 1").unwrap();
+        let second = yaml.find("id: 2").unwrap();
+        let block1 = &yaml[first..second];
+        assert!(block1.contains("input: 1.in"));
+        assert!(block1.contains("input: 2.in"));
+        assert!(!block1.contains("input: 3.in"));
+        assert!(yaml[second..].contains("input: 3.in"));
+    }
+
+    #[test]
+    fn export_refuses_when_subtask_total_is_not_100() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut p, contest_path) = fixture_on_disk(&tmp, "C", 2);
+        p.subtasks = vec![
+            crate::engine::model::Subtask {
+                score: 30,
+                case_start: 0,
+                case_end: 1,
+            },
+            crate::engine::model::Subtask {
+                score: 50,
+                case_start: 1,
+                case_end: 2,
+            },
+        ];
+        let out_dir = tmp.path().join("out");
+        let err = export_problem_hydro(&p, &contest_path, &out_dir, &HydroOptions::default())
+            .expect_err("分值合计 80 应拒绝导出");
+        assert!(err.to_string().contains("80"), "实际: {err}");
+        assert!(!out_dir.join("C.zip").exists());
     }
 
     #[test]
@@ -349,6 +454,11 @@ mod tests {
             checker: Some("fulltext".to_string()),
             custom_checker: None,
             cases,
+            subtasks: vec![crate::engine::model::Subtask {
+                score: 100,
+                case_start: 0,
+                case_end: n,
+            }],
             warnings: Vec::new(),
             prb_found: true,
         };
