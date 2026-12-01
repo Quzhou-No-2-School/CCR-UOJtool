@@ -23,7 +23,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-roxmltree = "0.20"
+roxmltree = "0.21"
 # 9.x 起 ZipArchive::validate_header_consistency 可用；2.6.1 受 RUSTSEC-2026-0548 影响。
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 thiserror = "2"
