@@ -191,8 +191,11 @@ pub struct ProblemEditDto {
     pub time_limit: Option<f64>,
     /// 覆盖统一内存（MB）。
     pub memory_limit: Option<f64>,
-    /// 覆盖 checker（UOJ use_builtin_checker / Hydro checker_type）。
+    /// 覆盖内置校验器（UOJ use_builtin_checker 名，如 "lcmp"；Hydro 映射到等价
+    /// `checker_type`，无等价内置时按 testlib 导出）。
     pub checker: Option<String>,
+    /// 导入的 SPJ（Special Judge）校验器源码路径；非空时优先于 `checker`。
+    pub spj_file: Option<String>,
     /// 是否导出该题。
     pub enabled: bool,
 }

@@ -12,6 +12,7 @@ CCR-UOJtool 是一款桌面应用（Windows / Linux），面向学校信息学�
 - **自动降级**：未在 CCR 中配置过（缺少 `.prb`）的题目目录，自动按传统题处理并给出提示
 - **双格式导出**：UOJ 经典格式（扁平 zip + `problem.conf`）与 Hydro 格式（`problem.yaml` + `testdata/config.yaml`），可单独或同时导出
 - **导出前可调整**：逐题修改题号、时限、内存、校验器
+- **校验器可选可导入**：内置校验器下拉选择（19 项，标注 Hydro 等价类型），或导入 testlib 格式的 SPJ 源码随包导出
 - **导出报告**：逐题列出警告与错误，单题异常不影响其他题导出
 
 ## 下载安装
@@ -133,7 +134,7 @@ CCR-Plus 比赛目录（或其 zip 打包）：
 | 字段 | 含义 |
 |---|---|
 | `use_builtin_judger` | 固定 `on`，使用 UOJ 内置评测器 |
-| `use_builtin_checker` | 比较器：CCR `fulltext`（过滤行末空格及文末回车）映射为 `lcmp`（逐行比较）；可在界面改为 `wcmp`/`ncmp`/`rcmp4` 等 |
+| `use_builtin_checker` | 比较器：默认按 CCR `fulltext`（过滤行末空格及文末回车）映射为 `lcmp`（逐行比较）；可在界面从内置校验器下拉框改选。导入 SPJ 时**整行省略**——UOJ 会改用包内的 `chk.cpp`（准备阶段自动编译） |
 | `n_tests` | 测试点数量 |
 | `n_ex_tests` / `n_sample_tests` | 固定 `0`（本工具不生成额外/样例测试点，见已知限制） |
 | `input_pre` / `input_suf` | 输入文件名前缀/后缀，如 `A` + `in` → `A1.in` |
@@ -168,7 +169,7 @@ zip 内保留一层题名文件夹：
 | `time` | 时限，毫秒整数（各点不一致时取最大值） |
 | `memory` | 内存限制（MB） |
 | `filename` | 文件 IO 前缀（来自 CCR 的 `<task input>`，去掉 `.in`；标准 IO 则无此项） |
-| `checker_type` | CCR `fulltext` 映射为 `default`；有自定义校验器源码时为 `ccr`（Hydro 内置支持，可直接复用） |
+| `checker_type` | 默认 `default`。选择内置校验器时：`lcmp` → `default`、`bcmp` → `strict`（Hydro 只有这两个等价内置类型，其余内置校验器会回退 `default` 并警告）；导入 SPJ 时为 `testlib`，并输出 `checker: <文件名>` 指向 `testdata/` 下的 SPJ 源码 |
 | `subtasks` | 按 CCR 子任务分组输出，每项 `id`/`score`/`type: min`/`cases`；`type: min` 与 CCR 判分语义一致 |
 | `cases` | 仅在题目没有分组信息时使用（平铺列出每个测试点） |
 
@@ -181,7 +182,9 @@ zip 内保留一层题名文件夹：
 | 每点 time(s)/mem(MB) 取最大 | `time_limit` = ceil(max_time)，`memory_limit` = ceil(max_mem) | `time: <max*1000>`(ms 整数)，`memory: <max_mem>` |
 | `<task input="A.in">` | `input_pre` = 题名（UI 可改），`input_suf in` | `filename: A`（去掉 `.in`） |
 | `checker=fulltext` | `use_builtin_checker lcmp` | `checker_type: default` |
-| 自定义校验器 | 警告：接口不兼容，需人工改写 testlib checker | 有源码则复制 + `checker_type: ccr`；否则警告 |
+| UI 选择内置校验器 | `use_builtin_checker <id>`（19 项可选） | `lcmp`→`default`、`bcmp`→`strict`；其余回退 `default` + 警告 |
+| UI 导入 SPJ（testlib） | 打包为 `chk.cpp`，conf 省略 `use_builtin_checker` | 打包到 `testdata/`，`checker_type: testlib` + `checker: <文件名>` |
+| CCR 内置自定义校验器 | 警告：CCR 接口（`in ans out .result`）不兼容，需改写为 testlib 或用「导入 SPJ」 | 回退 `default` + 警告（Hydro 无 `ccr` checker_type，且 CCR 校验器不是 testlib 接口） |
 | subtask 分值 | `n_subtasks` / `subtask_end_<t>` / `subtask_score_<t>` / `subtask_type_<t> min`（按 `.prb` 原样保留） | `subtasks:` 每项 `id`/`score`/`type: min`/`cases` |
 | subtask 分值合计 ≠ 100 | 报告错误并跳过该题 | 同左 |
 | ANS/INT 题 | 跳过 + 警告 | 跳过 + 警告 |
@@ -192,5 +195,5 @@ zip 内保留一层题名文件夹：
 - subtask 分组按 `.prb` 原样导出（UOJ `subtask_type min` / Hydro `subtasks[].type: min`）；子任务分值合计必须为 100，否则拒绝导出该题
 - 不生成/推断 std.cpp、val.cpp（UOJ hack 功能需人工补充）
 - 题面不转换（D10）；Hydro 仅占位模板
-- UOJ 自定义校验器无法自动转换（接口不同，0.7 表）
+- CCR 自定义校验器无法自动转换（接口为 `in ans out .result`，与 UOJ/Hydro 的 testlib 接口不同）；请改写为 testlib 格式后在导出界面「导入 SPJ」
 - 提交答案题/交互题转换（UOJ submit_answer / interactive 配置）

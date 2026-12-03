@@ -53,6 +53,16 @@ export interface ContestDto {
   problems: ProblemDto[];
 }
 
+/** 内置校验器（checker.rs `BuiltinCheckerDto`，由 list_builtin_checkers 返回）。 */
+export interface BuiltinCheckerDto {
+  /** UOJ use_builtin_checker 名，如 "lcmp"。 */
+  id: string;
+  /** 中文说明。 */
+  label: string;
+  /** Hydro 等价 checker_type；null 表示 Hydro 无对应内置校验器。 */
+  hydro: string | null;
+}
+
 /** 每题用户编辑（model.rs `ProblemEditDto`）。 */
 export interface ProblemEditDto {
   /** 对应题目目录名。 */
@@ -63,8 +73,10 @@ export interface ProblemEditDto {
   time_limit: number | null;
   /** 覆盖统一内存（MB）。 */
   memory_limit: number | null;
-  /** 覆盖 checker（UOJ use_builtin_checker / Hydro checker_type）。 */
+  /** 覆盖内置校验器（UOJ use_builtin_checker 名；Hydro 映射等价类型）。 */
   checker: string | null;
+  /** 导入的 SPJ 源码路径；非空时优先于 checker。 */
+  spj_file: string | null;
   /** 是否导出该题。 */
   enabled: boolean;
 }
@@ -98,8 +110,10 @@ export interface ProblemEditState {
   time: string;
   /** 统一内存（MB，输入框原文）。 */
   mem: string;
-  /** checker 覆盖。 */
+  /** 内置校验器 id（空字符串 = 自动沿用 CCR 配置）。 */
   checker: string;
+  /** 导入的 SPJ 源码路径（空字符串 = 未导入）。 */
+  spjFile: string;
   /** 是否导出。 */
   enabled: boolean;
 }

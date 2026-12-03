@@ -135,6 +135,7 @@ fn e2e_edits_rename_disable_checker() {
             time_limit: None,
             memory_limit: None,
             checker: Some("wcmp".into()),
+            spj_file: None,
             enabled: true,
         },
         ProblemEditDto {
@@ -143,6 +144,7 @@ fn e2e_edits_rename_disable_checker() {
             time_limit: None,
             memory_limit: None,
             checker: None,
+            spj_file: None,
             enabled: false,
         },
     ];
@@ -213,6 +215,7 @@ fn e2e_target_id_sanitized() {
         time_limit: None,
         memory_limit: None,
         checker: None,
+        spj_file: None,
         enabled: true,
     }];
     let report = export_contest(&contest, Target::Uoj, &out, &ExportOptions { edits }).unwrap();
@@ -234,4 +237,169 @@ fn e2e_target_id_sanitized() {
         .read_to_string(&mut conf)
         .unwrap();
     assert!(conf.contains("input_pre A"));
+}
+
+/// 用户选择内置校验器：UOJ 写 `use_builtin_checker <id>`；Hydro 有等价类型时
+/// 直接映射、无等价时回退 default 并给出警告。
+#[test]
+fn e2e_builtin_checker_choice_both_targets() {
+    let tmp = TempDir::new().unwrap();
+    build_fixture_contest(tmp.path());
+    let contest = scan_contest(tmp.path(), &ScanOptions::default()).unwrap();
+    let out = tmp.path().join("export");
+
+    let edits = vec![
+        ProblemEditDto {
+            name: "A".into(),
+            target_id: None,
+            time_limit: None,
+            memory_limit: None,
+            checker: Some("bcmp".into()),
+            spj_file: None,
+            enabled: true,
+        },
+        ProblemEditDto {
+            name: "B".into(),
+            target_id: None,
+            time_limit: None,
+            memory_limit: None,
+            checker: Some("wcmp".into()),
+            spj_file: None,
+            enabled: true,
+        },
+    ];
+    let report = export_contest(&contest, Target::Both, &out, &ExportOptions { edits }).unwrap();
+
+    // UOJ：两个 id 都原样写入 conf。
+    for (name, id) in [("A", "bcmp"), ("B", "wcmp")] {
+        let f = std::fs::File::open(out.join(format!("uoj/{name}.zip"))).unwrap();
+        let mut ar = zip::ZipArchive::new(f).unwrap();
+        let mut conf = String::new();
+        ar.by_name("problem.conf")
+            .unwrap()
+            .read_to_string(&mut conf)
+            .unwrap();
+        assert!(
+            conf.contains(&format!("use_builtin_checker {id}\n")),
+            "{name}: {conf}"
+        );
+    }
+
+    // Hydro：bcmp → strict；wcmp 无等价 → default + 警告。
+    let read_cfg = |name: &str| -> String {
+        let f = std::fs::File::open(out.join(format!("hydro/{name}.zip"))).unwrap();
+        let mut ar = zip::ZipArchive::new(f).unwrap();
+        let mut cfg = String::new();
+        ar.by_name(&format!("{name}/testdata/config.yaml"))
+            .unwrap()
+            .read_to_string(&mut cfg)
+            .unwrap();
+        cfg
+    };
+    assert!(read_cfg("A").contains("checker_type: strict\n"));
+
+    let b = report
+        .items
+        .iter()
+        .find(|i| i.problem == "B" && i.target == "hydro")
+        .unwrap();
+    assert!(
+        b.warnings.iter().any(|w| w.contains("wcmp")),
+        "{:?}",
+        b.warnings
+    );
+}
+
+/// 导入 SPJ：UOJ 打包为 chk.cpp 且 conf 不写 use_builtin_checker；
+/// Hydro 打包为 testlib 校验器并在 config.yaml 中引用。
+#[test]
+fn e2e_spj_import_both_targets() {
+    let tmp = TempDir::new().unwrap();
+    build_fixture_contest(tmp.path());
+    let contest = scan_contest(tmp.path(), &ScanOptions::default()).unwrap();
+    let out = tmp.path().join("export");
+
+    let spj = tmp.path().join("my_chk.cpp");
+    std::fs::write(&spj, "#include \"testlib.h\"\nint main(){}\n").unwrap();
+
+    let edits = vec![ProblemEditDto {
+        name: "A".into(),
+        target_id: None,
+        time_limit: None,
+        memory_limit: None,
+        checker: None,
+        spj_file: Some(spj.to_str().unwrap().to_string()),
+        enabled: true,
+    }];
+    let report = export_contest(&contest, Target::Both, &out, &ExportOptions { edits }).unwrap();
+
+    // UOJ：chk.cpp 进包，conf 无 use_builtin_checker。
+    let f = std::fs::File::open(out.join("uoj/A.zip")).unwrap();
+    let mut ar = zip::ZipArchive::new(f).unwrap();
+    let names: Vec<String> = ar.file_names().map(|s| s.unwrap().to_string()).collect();
+    assert!(names.iter().any(|n| n == "chk.cpp"), "{names:?}");
+    let mut conf = String::new();
+    ar.by_name("problem.conf")
+        .unwrap()
+        .read_to_string(&mut conf)
+        .unwrap();
+    assert!(!conf.contains("use_builtin_checker"), "{conf}");
+    assert!(conf.contains("n_tests 10\n"));
+
+    // Hydro：testlib + checker: my_chk.cpp，源码在 testdata/ 下。
+    let f = std::fs::File::open(out.join("hydro/A.zip")).unwrap();
+    let mut ar = zip::ZipArchive::new(f).unwrap();
+    let names: Vec<String> = ar.file_names().map(|s| s.unwrap().to_string()).collect();
+    assert!(
+        names.iter().any(|n| n == "A/testdata/my_chk.cpp"),
+        "{names:?}"
+    );
+    let mut cfg = String::new();
+    ar.by_name("A/testdata/config.yaml")
+        .unwrap()
+        .read_to_string(&mut cfg)
+        .unwrap();
+    assert!(cfg.contains("checker_type: testlib\n"), "{cfg}");
+    assert!(cfg.contains("checker: my_chk.cpp\n"), "{cfg}");
+
+    let a = report
+        .items
+        .iter()
+        .find(|i| i.problem == "A" && i.target == "uoj")
+        .unwrap();
+    assert!(a.errors.is_empty(), "{:?}", a.errors);
+}
+
+/// SPJ 文件不存在 / 扩展名不对：该题跳过并报错，其他题照常导出。
+#[test]
+fn e2e_invalid_spj_skips_only_that_problem() {
+    for bad in ["/definitely/missing.cpp", "wrong.txt"] {
+        let tmp = TempDir::new().unwrap();
+        build_fixture_contest(tmp.path());
+        let non_source = tmp.path().join("wrong.txt");
+        std::fs::write(&non_source, "x").unwrap();
+        let path = match bad {
+            "/definitely/missing.cpp" => bad.to_string(),
+            _ => non_source.to_str().unwrap().to_string(),
+        };
+
+        let contest = scan_contest(tmp.path(), &ScanOptions::default()).unwrap();
+        let out = tmp.path().join("export");
+        let edits = vec![ProblemEditDto {
+            name: "A".into(),
+            target_id: None,
+            time_limit: None,
+            memory_limit: None,
+            checker: None,
+            spj_file: Some(path),
+            enabled: true,
+        }];
+        let report = export_contest(&contest, Target::Uoj, &out, &ExportOptions { edits }).unwrap();
+
+        let a = report.items.iter().find(|i| i.problem == "A").unwrap();
+        assert!(a.skipped, "{bad}");
+        assert!(!a.errors.is_empty(), "{bad}");
+        assert!(!out.join("uoj/A.zip").exists(), "{bad}");
+        assert!(out.join("uoj/B.zip").is_file(), "{bad} 不应影响其他题");
+    }
 }

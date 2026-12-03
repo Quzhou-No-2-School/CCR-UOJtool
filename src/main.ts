@@ -15,7 +15,14 @@ import {
   targetLabel,
   validateEdits,
 } from "./lib";
-import type { ContestDto, ExportReport, ExportTarget, ProblemDto, ProblemEditState } from "./types";
+import type {
+  BuiltinCheckerDto,
+  ContestDto,
+  ExportReport,
+  ExportTarget,
+  ProblemDto,
+  ProblemEditState,
+} from "./types";
 
 // ---- 全局状态 ----
 
@@ -24,6 +31,8 @@ let outDir: string | null = null;
 let selectedName: string | null = null;
 /** 每题编辑状态，键为题目目录名。 */
 const edits = new Map<string, ProblemEditState>();
+/** 内置校验器目录（启动时从后端加载，供下拉框渲染）。 */
+let builtinCheckers: BuiltinCheckerDto[] = [];
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -125,7 +134,15 @@ function renderProblemList(): void {
     if (subtasks !== null) meta.appendChild(el("span", undefined, subtasks));
 
     const extra = el("div", "card-extra");
-    extra.appendChild(el("span", "card-checker", `checker: ${p.custom_checker ?? p.checker ?? "无"}`));
+    const choice = edits.get(p.name);
+    const effective = choice?.spjFile
+      ? `SPJ ${choice.spjFile.split(/[\\/]/).pop()}`
+      : choice?.checker
+        ? choice.checker
+        : p.custom_checker
+          ? `自定义 ${p.custom_checker}`
+          : (p.checker ?? "无");
+    extra.appendChild(el("span", "card-checker", `checker: ${effective}`));
     if (p.cases.length > 0 && scoreTotal(p.subtasks) !== 100) {
       extra.appendChild(badge("badge-err", `分值合计 ${scoreTotal(p.subtasks)} ≠ 100`));
     }
@@ -226,6 +243,104 @@ function addFormRow(
   return input;
 }
 
+/** 把已有控件（如 select / 选择按钮组）作为表单行插入。 */
+function addFormControl(form: HTMLElement, labelText: string, control: HTMLElement): void {
+  const label = el("label", undefined, labelText);
+  form.appendChild(label);
+  form.appendChild(control);
+}
+
+/** 校验器选择区：内置校验器下拉框 + SPJ 导入按钮。 */
+function buildCheckerControls(form: HTMLElement, e: ProblemEditState): void {
+  // 内置校验器下拉框：空值 = 自动沿用 CCR 配置。
+  const select = document.createElement("select");
+  select.id = "edit-checker";
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "";
+  autoOpt.textContent = "自动（沿用 CCR 配置）";
+  select.appendChild(autoOpt);
+  for (const c of builtinCheckers) {
+    const opt = document.createElement("option");
+    opt.value = c.id;
+    // 标注 Hydro 等价类型，便于用户预判双格式导出结果。
+    opt.textContent = c.hydro === null ? `${c.id} — ${c.label}（Hydro 无等价）` : `${c.id} — ${c.label}`;
+    select.appendChild(opt);
+  }
+  select.value = e.checker;
+  select.addEventListener("change", () => {
+    e.checker = select.value;
+    renderProblemList();
+    // 内置校验器与 SPJ 互斥：选了内置就清掉 SPJ，避免用户误解优先级。
+    if (e.checker !== "" && e.spjFile !== "") {
+      e.spjFile = "";
+      spjInput.value = "";
+      spjNote.textContent = "未导入 SPJ";
+      spjNote.className = "card-checker";
+    }
+  });
+  addFormControl(form, "内置校验器", select);
+
+  // SPJ 导入：选择本地 C/C++ 源码作为自定义校验器。
+  const spjRow = el("div", "spj-row");
+  const spjInput = document.createElement("input");
+  spjInput.type = "text";
+  spjInput.id = "edit-spj";
+  spjInput.value = e.spjFile;
+  spjInput.placeholder = "未选择";
+  spjInput.readOnly = true;
+  const pickBtn = el("button", "spj-pick", "导入 SPJ…");
+  pickBtn.type = "button";
+  const clearBtn = el("button", "spj-clear", "清除");
+  clearBtn.type = "button";
+  spjRow.appendChild(spjInput);
+  spjRow.appendChild(pickBtn);
+  spjRow.appendChild(clearBtn);
+  addFormControl(form, "SPJ 校验器", spjRow);
+
+  const spjNote = el("p", "card-checker", "未导入 SPJ");
+  spjNote.style.gridColumn = "1 / -1";
+
+  const syncSpjNote = (): void => {
+    if (e.spjFile === "") {
+      spjNote.textContent = "未导入 SPJ：使用上方内置校验器或 CCR 配置。";
+      spjNote.className = "card-checker";
+      return;
+    }
+    spjNote.textContent =
+      `已导入 ${e.spjFile}：将打包为 chk.cpp（UOJ）/ testdata 下的 testlib 校验器（Hydro），须为 testlib 格式；内置校验器设置将被忽略。`;
+    spjNote.className = "unsupported-note";
+  };
+
+  pickBtn.addEventListener("click", () => {
+    void withBusy(pickBtn, async () => {
+      const path = await open({
+        multiple: false,
+        title: "选择 SPJ 校验器源码（testlib 格式）",
+        filters: [{ name: "C/C++ 源码", extensions: ["cpp", "cc", "cxx", "c"] }],
+      });
+      if (!path) return;
+      e.spjFile = path;
+      spjInput.value = path;
+      if (e.checker !== "") {
+        e.checker = "";
+        select.value = "";
+        toast("已导入 SPJ，内置校验器设置已清除", "info");
+      }
+      syncSpjNote();
+      renderProblemList();
+    });
+  });
+  clearBtn.addEventListener("click", () => {
+    e.spjFile = "";
+    spjInput.value = "";
+    syncSpjNote();
+    renderProblemList();
+  });
+
+  syncSpjNote();
+  form.appendChild(spjNote);
+}
+
 function renderDetail(): void {
   const sec = $("#problem-detail");
   if (!contest) {
@@ -282,10 +397,7 @@ function renderDetail(): void {
   addFormRow(form, "内存 (MB)", "edit-mem", "number", e.mem, (v) => {
     e.mem = v;
   });
-  const checkerInput = addFormRow(form, "checker 覆盖", "edit-checker", "text", e.checker, (v) => {
-    e.checker = v;
-  });
-  checkerInput.placeholder = "lcmp（fulltext 的默认映射）";
+  buildCheckerControls(form, e);
 
   const enabledRow = el("div", "checkbox-row");
   enabledRow.style.gridColumn = "1 / -1";
@@ -322,7 +434,7 @@ function renderDetail(): void {
     el(
       "p",
       "card-checker",
-      "默认值取引擎推断：题号=目录名，时限/内存=各点最大值上取整。checker 留空由后端按目标映射（UOJ: fulltext→lcmp；Hydro: default / 自定义→ccr）。留空时限/内存则由后端自行推断。",
+      "默认值取引擎推断：题号=目录名，时限/内存=各点最大值上取整。校验器留空时由后端按目标映射（UOJ: fulltext→lcmp；Hydro: default）。留空时限/内存则由后端自行推断。",
     ),
   );
 
@@ -460,7 +572,18 @@ function renderReport(report: ExportReport, target: ExportTarget): void {
 
 // ---- 入口 ----
 
+async function loadBuiltinCheckers(): Promise<void> {
+  try {
+    builtinCheckers = await invoke<BuiltinCheckerDto[]>("list_builtin_checkers");
+    // 清单到达后重绘详情，保证下拉框已填充。
+    if (contest) renderDetail();
+  } catch (err) {
+    toast(`加载内置校验器清单失败：${String(err)}`);
+  }
+}
+
 function init(): void {
+  void loadBuiltinCheckers();
   $<HTMLButtonElement>("#btn-open-dir").addEventListener("click", () =>
     void withBusy($<HTMLButtonElement>("#btn-open-dir"), openContestDir),
   );

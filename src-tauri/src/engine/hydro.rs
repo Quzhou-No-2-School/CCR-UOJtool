@@ -2,14 +2,16 @@
 //!
 //! yaml 用字符串模板手工拼接，不引入 serde_yaml，保持确定性输出顺序。
 
+use crate::engine::checker::CheckerChoice;
 use crate::engine::model::{EngineError, ExportItem, Problem, ProblemKind, is_checker_source};
 use crate::engine::ziputil;
 use std::path::Path;
 
-/// Hydro 导出选项（用户可覆盖 checker_type / 题号 / 限制）。
+/// Hydro 导出选项（用户可覆盖校验器 / 题号 / 限制）。
 #[derive(Debug, Clone, Default)]
 pub struct HydroOptions {
-    pub checker_override: Option<String>,
+    /// 校验器选择：自动（沿用 CCR 配置）/ 内置校验器 / 导入的 SPJ。
+    pub checker: CheckerChoice,
     /// 覆盖题号（filename 与 zip/文件夹名）。
     pub target_id: Option<String>,
     /// 覆盖统一时限（秒）。
@@ -59,13 +61,45 @@ pub fn build_config_yaml(p: &Problem, opts: &HydroOptions) -> (String, Vec<Strin
         (t, m)
     };
 
-    // checker_type：用户覆盖 > 自定义校验器源码映射 ccr（0.7 表）> default。
-    // 终审 I2：非源码校验器（如 CCR 编译的 ELF 产物）不能映射 ccr，回退 default 并警告。
-    let (checker_type, checker_line) = match &opts.checker_override {
-        Some(o) => (o.clone(), None),
-        None => match &p.custom_checker {
+    // checker_type：SPJ > 用户选择的内置校验器 > 自动推断。
+    //
+    // Hydro 支持的 checker_type 见 hydrojudge `src/checkers.ts`：
+    // default / strict / hustoj / lemon / qduoj / syzoj / testlib / kattis。
+    // 其中只有 default / strict 可以只写类型不写源码；其余类型必须同时给出
+    // `checker:` 源码文件（hydrojudge `src/cases.ts:33` 会校验这一点）。
+    // 因此内置校验器只在 default / strict 有等价内置时直接映射，其余内置校验器
+    // （wcmp / ncmp / rcmp* 等）Hydro 没有对应类型，只能提示用 SPJ 替代。
+    let (checker_type, checker_line) = match &opts.checker {
+        CheckerChoice::Spj { file_name, .. } => {
+            warnings.push(format!(
+                "已导入 SPJ：Hydro 侧以 testlib 校验器 {file_name} 打包（需为 testlib 格式）"
+            ));
+            (
+                "testlib".to_string(),
+                Some(format!("checker: {file_name}\n")),
+            )
+        }
+        CheckerChoice::Builtin(spec) => match spec.hydro {
+            Some(t) => (t.to_string(), None),
+            None => {
+                warnings.push(format!(
+                    "内置校验器 {} 在 Hydro 无等价 checker_type，已回退 default；\
+                     如需同样的判定请导入 SPJ 源码",
+                    spec.id
+                ));
+                ("default".to_string(), None)
+            }
+        },
+        CheckerChoice::Auto => match &p.custom_checker {
+            // CCR 的自定义校验器不是 testlib 接口（argv: in ans out .result），
+            // 不能原样交给 Hydro 的 testlib 校验器，只提示人工处理。
             Some(file) if is_checker_source(file) => {
-                ("ccr".to_string(), Some(format!("checker: {file}\n")))
+                warnings.push(format!(
+                    "自定义校验器 {file} 为 CCR 接口（参数 in/ans/out/.result），\
+                     与 Hydro 的 testlib 校验器不兼容，已回退 default 且未复制该源码；\
+                     请改写为 testlib 格式后在导出时导入 SPJ"
+                ));
+                ("default".to_string(), None)
             }
             Some(file) => {
                 warnings.push(format!(
@@ -190,16 +224,11 @@ pub fn export_problem_hydro(
         ziputil::copy_file_into_zip(&mut zip, &in_name, &data_dir.join(&case.in_file))?;
         ziputil::copy_file_into_zip(&mut zip, &out_name, &data_dir.join(&case.out_file))?;
     }
-    // 自定义校验器：有源码才复制进 testdata/（config.yaml 的 checker 指向它，0.7 表）。
-    // 终审 I2：非源码产物（如 ELF 二进制）不复制，警告已由 build_config_yaml 生成。
-    if let Some(file) = &p.custom_checker
-        && is_checker_source(file)
-    {
-        ziputil::copy_file_into_zip(
-            &mut zip,
-            &format!("{prefix}testdata/{file}"),
-            &data_dir.join(file),
-        )?;
+    // 校验器源码：只有导入的 SPJ 会复制进 testdata/（config.yaml 的 `checker:` 指向它）。
+    // CCR 目录里的自定义校验器不复制：它是 CCR 接口，Hydro 无法直接使用，
+    // 复制只会留下 config 未引用的孤儿文件（警告已在 build_config_yaml 生成）。
+    if let CheckerChoice::Spj { path, file_name } = &opts.checker {
+        ziputil::copy_file_into_zip(&mut zip, &format!("{prefix}testdata/{file_name}"), path)?;
     }
     zip.finish()?;
 
@@ -304,13 +333,20 @@ mod tests {
         assert!(!warnings.iter().any(|w| w.contains("上取整")));
     }
 
+    /// CCR 自定义校验器是 `in ans out .result` 接口，不是 testlib，Hydro 无法直接复用：
+    /// 回退 default 并警告（Hydro 没有 `ccr` 这种 checker_type）。
     #[test]
-    fn custom_checker_maps_to_ccr_type() {
+    fn ccr_custom_checker_falls_back_to_default_with_warning() {
         let mut c = problem_with("C", &[1.0, 1.0], &[128.0, 128.0], Some("C.in"));
         c.custom_checker = Some("checker.cpp".to_string());
-        let (yaml, _) = build_config_yaml(&c, &HydroOptions::default());
-        assert!(yaml.contains("checker_type: ccr\n"));
-        assert!(yaml.contains("checker: checker.cpp\n"));
+        let (yaml, warnings) = build_config_yaml(&c, &HydroOptions::default());
+        assert!(yaml.contains("checker_type: default\n"), "{yaml}");
+        assert!(!yaml.contains("checker_type: ccr"), "{yaml}");
+        assert!(!yaml.contains("checker: "), "{yaml}");
+        assert!(
+            warnings.iter().any(|w| w.contains("testlib")),
+            "{warnings:?}"
+        );
 
         // 无自定义校验器 → default，且不输出 checker 行
         let a = problem_with("A", &[1.0], &[128.0], Some("A.in"));
@@ -399,15 +435,50 @@ mod tests {
     }
 
     #[test]
-    fn checker_override_replaces_type() {
+    fn builtin_checker_with_hydro_equivalent_maps() {
+        // lcmp → default，bcmp → strict（仅这两个内置校验器 Hydro 有等价类型）。
+        for (id, hydro) in [("lcmp", "default"), ("bcmp", "strict")] {
+            let a = problem_with("A", &[1.0], &[128.0], Some("A.in"));
+            let opts = HydroOptions {
+                checker: CheckerChoice::Builtin(crate::engine::checker::find_builtin(id).unwrap()),
+                ..HydroOptions::default()
+            };
+            let (yaml, warnings) = build_config_yaml(&a, &opts);
+            assert!(
+                yaml.contains(&format!("checker_type: {hydro}\n")),
+                "{id} → {hydro}:\n{yaml}"
+            );
+            assert!(!yaml.contains("checker: "));
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn builtin_checker_without_hydro_equivalent_falls_back_with_warning() {
         let a = problem_with("A", &[1.0], &[128.0], Some("A.in"));
         let opts = HydroOptions {
-            checker_override: Some("testlib".to_string()),
+            checker: CheckerChoice::Builtin(crate::engine::checker::find_builtin("wcmp").unwrap()),
             ..HydroOptions::default()
         };
-        let (yaml, _) = build_config_yaml(&a, &opts);
-        assert!(yaml.contains("checker_type: testlib\n"));
-        assert!(!yaml.contains("checker: "));
+        let (yaml, warnings) = build_config_yaml(&a, &opts);
+        assert!(yaml.contains("checker_type: default\n"), "{yaml}");
+        assert!(warnings.iter().any(|w| w.contains("wcmp")), "{warnings:?}");
+    }
+
+    #[test]
+    fn spj_choice_uses_testlib_checker() {
+        let a = problem_with("A", &[1.0], &[128.0], Some("A.in"));
+        let opts = HydroOptions {
+            checker: CheckerChoice::Spj {
+                path: PathBuf::from("/tmp/chk.cpp"),
+                file_name: "chk.cpp".to_string(),
+            },
+            ..HydroOptions::default()
+        };
+        let (yaml, warnings) = build_config_yaml(&a, &opts);
+        assert!(yaml.contains("checker_type: testlib\n"), "{yaml}");
+        assert!(yaml.contains("checker: chk.cpp\n"), "{yaml}");
+        assert!(warnings.iter().any(|w| w.contains("SPJ")));
     }
 
     #[test]
@@ -551,12 +622,12 @@ mod tests {
         assert!(item.warnings.iter().any(|w| w.contains("提交答案题")));
     }
 
+    /// CCR 自定义校验器不会复制进包（Hydro 无法使用 CCR 接口的校验器）。
     #[test]
-    fn custom_checker_source_copied_into_testdata() {
+    fn ccr_custom_checker_source_not_copied() {
         let tmp = tempfile::TempDir::new().unwrap();
         let (mut c, contest_path) = fixture_on_disk(&tmp, "C", 2);
         c.custom_checker = Some("checker.cpp".to_string());
-        // 真实的校验器源文件（会作为 testdata/checker.cpp 打进包）
         let src = contest_path.join("data/C/checker.cpp");
         std::fs::write(&src, "// checker.cpp source\n").unwrap();
         let out_dir = tmp.path().join("out");
@@ -564,21 +635,58 @@ mod tests {
         let item =
             export_problem_hydro(&c, &contest_path, &out_dir, &HydroOptions::default()).unwrap();
         assert!(!item.skipped);
+        assert!(item.warnings.iter().any(|w| w.contains("testlib")));
 
         let f = std::fs::File::open(item.zip_path.unwrap()).unwrap();
-        let mut archive = zip::ZipArchive::new(f).unwrap();
-        let mut s = String::new();
-        use std::io::Read;
-        archive
-            .by_name("C/testdata/checker.cpp")
-            .unwrap()
-            .read_to_string(&mut s)
-            .unwrap();
-        assert_eq!(s, "// checker.cpp source\n");
+        let archive = zip::ZipArchive::new(f).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|s| s.unwrap().to_string())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n == "C/testdata/checker.cpp"),
+            "CCR 校验器不应进包，实际: {names:?}"
+        );
+        assert!(names.iter().any(|n| n == "C/testdata/1.in"));
     }
 
-    /// 非源码校验器（如 CCR 编译出的 ELF 二进制）→ 不映射 ccr、不复制进包，
-    /// 回退 default 并发警告（终审 I2）。
+    /// 导入的 SPJ 源码复制进 testdata/，且 config.yaml 的 `checker:` 与之一致。
+    #[test]
+    fn spj_source_copied_and_referenced() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (c, contest_path) = fixture_on_disk(&tmp, "C", 2);
+        let spj = tmp.path().join("my_chk.cpp");
+        std::fs::write(&spj, "#include \"testlib.h\"\n").unwrap();
+        let out_dir = tmp.path().join("out");
+        let opts = HydroOptions {
+            checker: CheckerChoice::Spj {
+                path: spj.clone(),
+                file_name: "my_chk.cpp".to_string(),
+            },
+            ..HydroOptions::default()
+        };
+
+        let item = export_problem_hydro(&c, &contest_path, &out_dir, &opts).unwrap();
+        let f = std::fs::File::open(item.zip_path.unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(f).unwrap();
+        use std::io::Read;
+        let mut cfg = String::new();
+        archive
+            .by_name("C/testdata/config.yaml")
+            .unwrap()
+            .read_to_string(&mut cfg)
+            .unwrap();
+        assert!(cfg.contains("checker_type: testlib\n"), "{cfg}");
+        assert!(cfg.contains("checker: my_chk.cpp\n"), "{cfg}");
+        let mut src = String::new();
+        archive
+            .by_name("C/testdata/my_chk.cpp")
+            .unwrap()
+            .read_to_string(&mut src)
+            .unwrap();
+        assert_eq!(src, "#include \"testlib.h\"\n");
+    }
+
     #[test]
     fn binary_custom_checker_falls_back_to_default() {
         let mut c = problem_with("C", &[1.0, 1.0], &[128.0, 128.0], Some("C.in"));
