@@ -50,7 +50,15 @@ function mkContest(problems: ProblemDto[]): ContestDto {
 }
 
 function mkEdit(overrides: Partial<ProblemEditState> = {}): ProblemEditState {
-  return { targetId: "A", time: "1", mem: "128", checker: "", enabled: true, ...overrides };
+  return {
+    targetId: "A",
+    time: "1",
+    mem: "128",
+    checker: "",
+    spjFile: "",
+    enabled: true,
+    ...overrides,
+  };
 }
 
 // ---- 格式化 ----
@@ -127,6 +135,7 @@ describe("defaultEdit", () => {
       time: "3",
       mem: "256",
       checker: "",
+      spjFile: "",
       enabled: true,
     });
   });
@@ -136,6 +145,7 @@ describe("defaultEdit", () => {
       time: "1",
       mem: "128",
       checker: "",
+      spjFile: "",
       enabled: true,
     });
   });
@@ -176,18 +186,40 @@ describe("validateEdits", () => {
 describe("buildEditsPayload", () => {
   it("默认编辑映射为 DTO", () => {
     expect(buildEditsPayload(mkContest([mkProblem()]), new Map([["A", mkEdit()]]))).toEqual([
-      { name: "A", target_id: "A", time_limit: 1, memory_limit: 128, checker: null, enabled: true },
+      {
+        name: "A",
+        target_id: "A",
+        time_limit: 1,
+        memory_limit: 128,
+        checker: null,
+        spj_file: null,
+        enabled: true,
+      },
     ]);
   });
   it("空题号/时限/内存/checker 归一为 null", () => {
     const e = mkEdit({ targetId: "  ", time: "", mem: "", checker: "" });
     expect(buildEditsPayload(mkContest([mkProblem()]), new Map([["A", e]]))).toEqual([
-      { name: "A", target_id: null, time_limit: null, memory_limit: null, checker: null, enabled: true },
+      {
+        name: "A",
+        target_id: null,
+        time_limit: null,
+        memory_limit: null,
+        checker: null,
+        spj_file: null,
+        enabled: true,
+      },
     ]);
   });
   it("非法数字时限归一为 null（validateEdits 在前的兜底）", () => {
     const dto = buildEditsPayload(mkContest([mkProblem()]), new Map([["A", mkEdit({ time: "abc" })]]))[0];
     expect(dto.time_limit).toBeNull();
+  });
+  it("内置校验器与 SPJ 路径透传", () => {
+    const e = mkEdit({ checker: "uncmp", spjFile: " /tmp/chk.cpp " });
+    const dto = buildEditsPayload(mkContest([mkProblem()]), new Map([["A", e]]))[0];
+    expect(dto.checker).toBe("uncmp");
+    expect(dto.spj_file).toBe("/tmp/chk.cpp");
   });
   it("题号与 checker 去除首尾空白", () => {
     const e = mkEdit({ targetId: " B1 ", checker: " lcmp " });

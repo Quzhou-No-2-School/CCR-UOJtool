@@ -12,7 +12,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::scan_contest,
             commands::import_contest_zip,
-            commands::export_problems
+            commands::export_problems,
+            commands::list_builtin_checkers
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

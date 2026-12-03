@@ -1,6 +1,7 @@
 //! Tauri IPC 命令层：把引擎能力暴露给 Web 前端（参数/返回值全部 serde JSON）。
 
 use crate::engine::ccr::{ScanOptions, scan_contest as engine_scan_contest};
+use crate::engine::checker::{BuiltinCheckerDto, checker_catalog};
 use crate::engine::model::{Contest, ContestDto, ProblemDto, SubtaskDto, TestCaseDto};
 use crate::engine::{ExportOptions, ExportReport, export_contest, parse_target};
 use std::path::{Path, PathBuf};
@@ -154,4 +155,10 @@ pub fn export_problems(
         &ExportOptions { edits },
     )
     .map_err(|e| e.to_string())
+}
+
+/// 列出支持的内置校验器（前端下拉框数据源）。
+#[tauri::command]
+pub fn list_builtin_checkers() -> Vec<BuiltinCheckerDto> {
+    checker_catalog()
 }

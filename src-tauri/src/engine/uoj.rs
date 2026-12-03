@@ -1,13 +1,15 @@
 //! UOJ 导出：`problem.conf` 生成与 checker 映射、扁平 zip 打包（计划 0.4 / 0.7）。
 
+use crate::engine::checker::CheckerChoice;
 use crate::engine::model::{EngineError, ExportItem, Problem, ProblemKind};
 use crate::engine::ziputil;
 use std::path::Path;
 
-/// UOJ 导出选项（用户可在 UI 覆盖 checker / 题号 / 限制）。
+/// UOJ 导出选项（用户可在 UI 覆盖校验器 / 题号 / 限制）。
 #[derive(Debug, Clone, Default)]
 pub struct UojOptions {
-    pub checker_override: Option<String>,
+    /// 校验器选择：自动（沿用 CCR 配置）/ 内置校验器 / 导入的 SPJ。
+    pub checker: CheckerChoice,
     /// 覆盖题号（input_pre/output_pre 与 zip 文件名）。
     pub target_id: Option<String>,
     /// 覆盖统一时限（秒，非整数会再次上取整）。
@@ -31,16 +33,24 @@ pub fn build_problem_conf(p: &Problem, opts: &UojOptions) -> (String, Vec<String
     let mut warnings = Vec::new();
 
     // 自定义校验器：UOJ 判题接口不兼容，必须人工适配（0.7 表）。
-    if let Some(file) = &p.custom_checker {
+    // 用户已在导出时显式选择内置校验器 / 导入 SPJ 时，以用户选择为准，不再重复提示。
+    if matches!(opts.checker, CheckerChoice::Auto)
+        && let Some(file) = &p.custom_checker
+    {
         warnings.push(format!(
-            "自定义校验器 {file} 与 UOJ 判题接口不兼容，需人工改写为 testlib checker"
+            "自定义校验器 {file} 与 UOJ 判题接口不兼容，需人工改写为 testlib checker，\
+             或改用本工具导入 SPJ"
         ));
     }
 
-    // checker：用户覆盖 > 保守映射。
-    let checker = match &opts.checker_override {
-        Some(o) => o.clone(),
-        None => {
+    // checker：SPJ > 用户选择的内置校验器 > 保守映射。
+    //
+    // UOJ 选择校验器的方式（judger/uoj_judger/include/uoj_judger_v2.h:2016）：
+    // conf 里有 `use_builtin_checker` 就用 `builtin/checker/<名>`，否则用数据目录
+    // 下的可执行文件 `chk`；`chk.cpp` 会在准备阶段被自动编译（uoj-data-lib.php:226
+    // 的 `copy_source_files_to_prepare('chk')` + `compile_at_prepare('chk')`）。
+    let checker = match &opts.checker {
+        CheckerChoice::Auto => {
             let raw = p.checker.as_deref().unwrap_or("fulltext");
             let mapped = map_checker(raw);
             if raw != "fulltext" {
@@ -48,7 +58,16 @@ pub fn build_problem_conf(p: &Problem, opts: &UojOptions) -> (String, Vec<String
                     "CCR 校验器 {raw} 非内置 fulltext，已保守映射为 {mapped}，请人工确认"
                 ));
             }
-            mapped.to_string()
+            Some(mapped.to_string())
+        }
+        CheckerChoice::Builtin(spec) => Some(spec.id.to_string()),
+        CheckerChoice::Spj { .. } => {
+            warnings.push(
+                "已导入 SPJ：将作为 chk.cpp 打包，problem.conf 不写 use_builtin_checker，\
+                 由 UOJ 在准备阶段编译该源码（须为 testlib 格式）"
+                    .to_string(),
+            );
+            None
         }
     };
 
@@ -80,9 +99,13 @@ pub fn build_problem_conf(p: &Problem, opts: &UojOptions) -> (String, Vec<String
 
     let display_name = opts.target_id.as_deref().unwrap_or(&p.name);
     let n = p.cases.len();
+    let checker_line = match &checker {
+        Some(c) => format!("use_builtin_checker {c}\n"),
+        None => String::new(),
+    };
     let conf = format!(
         "use_builtin_judger on\n\
-         use_builtin_checker {checker}\n\
+         {checker_line}\
          n_tests {n}\n\
          n_ex_tests 0\n\
          n_sample_tests 0\n\
@@ -159,6 +182,11 @@ pub fn export_problem_uoj(
     let mut zip = zip::ZipWriter::new(file);
 
     ziputil::write_entry(&mut zip, "problem.conf", conf.as_bytes())?;
+    // SPJ：UOJ 固定按 `chk.<ext>` 查找并编译（suffix_search_list 只含 .cpp/.c/.pas/.py，
+    // .cc 不在其中），因此统一落地为 chk.cpp。
+    if let CheckerChoice::Spj { path, .. } = &opts.checker {
+        ziputil::copy_file_into_zip(&mut zip, "chk.cpp", path)?;
+    }
     let data_dir = contest_path.join("data").join(&p.name);
     for (i, case) in p.cases.iter().enumerate() {
         let in_name = format!("{display_name}{}.in", i + 1);
@@ -273,15 +301,30 @@ mod tests {
     }
 
     #[test]
-    fn checker_override_used_verbatim() {
+    fn builtin_checker_choice_writes_id() {
         let p = problem_with("P", &[1.0], &[128.0]);
         let opts = UojOptions {
-            checker_override: Some("nonte xt".to_string()),
+            checker: CheckerChoice::Builtin(crate::engine::checker::find_builtin("uncmp").unwrap()),
             ..UojOptions::default()
         };
         let (conf, warnings) = build_problem_conf(&p, &opts);
-        assert!(conf.contains("use_builtin_checker nonte xt\n"));
+        assert!(conf.contains("use_builtin_checker uncmp\n"), "{conf}");
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn spj_choice_omits_builtin_checker_line() {
+        let p = problem_with("P", &[1.0], &[128.0]);
+        let opts = UojOptions {
+            checker: CheckerChoice::Spj {
+                path: PathBuf::from("/tmp/chk.cpp"),
+                file_name: "chk.cpp".to_string(),
+            },
+            ..UojOptions::default()
+        };
+        let (conf, warnings) = build_problem_conf(&p, &opts);
+        assert!(!conf.contains("use_builtin_checker"), "{conf}");
+        assert!(warnings.iter().any(|w| w.contains("SPJ")));
     }
 
     #[test]
@@ -299,6 +342,22 @@ mod tests {
         p.custom_checker = Some("checker.cpp".to_string());
         let (_, warnings) = build_problem_conf(&p, &UojOptions::default());
         assert!(warnings.iter().any(|w| w.contains("自定义校验器")));
+    }
+
+    /// 用户显式选择内置校验器后，不再重复提示 CCR 自定义校验器不兼容。
+    #[test]
+    fn explicit_choice_suppresses_custom_checker_warning() {
+        let mut p = problem_with("P", &[1.0], &[128.0]);
+        p.custom_checker = Some("checker.cpp".to_string());
+        let opts = UojOptions {
+            checker: CheckerChoice::Builtin(crate::engine::checker::find_builtin("lcmp").unwrap()),
+            ..UojOptions::default()
+        };
+        let (_, warnings) = build_problem_conf(&p, &opts);
+        assert!(
+            !warnings.iter().any(|w| w.contains("自定义校验器")),
+            "{warnings:?}"
+        );
     }
 
     /// 30/70 两点、每点 1 分的非均匀子任务 → 逐项写出 min 子任务，

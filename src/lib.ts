@@ -65,8 +65,9 @@ export function scoreTotal(subtasks: readonly SubtaskDto[]): number {
 
 /** 默认编辑值取引擎推断：target_id=题名、time/mem=各点最大值上取整。
  * checker 留空 → payload 发 null → 后端按目标各自映射（UOJ fulltext→lcmp；
- * Hydro 自定义校验器→ccr，否则 default）。切勿在 UI 侧硬编码映射结果：
- * 同一个 checker 值会被后端同时用作 UOJ/Hydro 的覆盖，lcmp 对 Hydro 非法。
+ * Hydro 无自定义校验器时 default）。切勿在 UI 侧硬编码映射结果：同一个校验器
+ * 选择会同时用于 UOJ/Hydro，由后端按各自支持的清单转换。
+ * spjFile 留空 → 未导入 SPJ。
  * 无测试点时与后端回退一致（1s / 128MB）。 */
 export function defaultEdit(p: ProblemDto): ProblemEditState {
   return {
@@ -74,6 +75,7 @@ export function defaultEdit(p: ProblemDto): ProblemEditState {
     time: p.cases.length ? String(Math.ceil(p.max_time)) : "1",
     mem: p.cases.length ? String(Math.ceil(p.max_mem)) : "128",
     checker: "",
+    spjFile: "",
     enabled: true,
   };
 }
@@ -121,6 +123,7 @@ export function buildEditsPayload(
       time_limit: parseLimit(e.time),
       memory_limit: parseLimit(e.mem),
       checker: e.checker.trim() || null,
+      spj_file: e.spjFile.trim() || null,
       enabled: e.enabled,
     };
   });

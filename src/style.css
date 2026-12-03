@@ -236,6 +236,24 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 
 .edit-form input:disabled { opacity: 0.5; }
 
+.edit-form select {
+  font: inherit;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  width: 100%;
+}
+
+/* ---------- SPJ 导入 ---------- */
+
+.spj-row { display: flex; gap: 6px; align-items: center; }
+
+.spj-row input { flex: 1; min-width: 0; }
+
+.spj-row button { white-space: nowrap; padding: 5px 10px; }
+
 .checkbox-row { display: flex; align-items: center; gap: 6px; }
 
 .section-title { margin: 18px 0 8px; font-size: 14px; color: var(--muted); font-weight: 600; }

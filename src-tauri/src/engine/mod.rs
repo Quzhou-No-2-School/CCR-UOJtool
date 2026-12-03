@@ -1,6 +1,7 @@
 //! 转换引擎：解析 CCR-Plus 比赛并导出 UOJ / Hydro 题目包。
 
 pub mod ccr;
+pub mod checker;
 pub mod discover;
 pub mod hydro;
 pub mod model;
@@ -78,7 +79,16 @@ pub fn export_contest(
             continue;
         }
 
-        let (uoj_opts, hydro_opts, sanitize_warnings) = build_target_options(edit, &p.name);
+        let (uoj_opts, hydro_opts, sanitize_warnings) = match build_target_options(edit, &p.name) {
+            Ok(v) => v,
+            Err(err) => {
+                let mut rep = base_report(p, "skipped");
+                rep.skipped = true;
+                rep.errors.push(format!("校验器设置无效：{err}"));
+                items.push(rep);
+                continue;
+            }
+        };
 
         if matches!(target, Target::Uoj | Target::Both) {
             let mut rep = base_report(p, "uoj");
@@ -116,10 +126,13 @@ pub fn export_contest(
 ///
 /// 终审 I1：target_id 会成为 zip 文件名 / 包内路径前缀，必须消毒——
 /// 含路径分隔符、`..` 或为绝对路径时警告并回退题名（返回 None 即兜底）。
+///
+/// 校验器设置非法（SPJ 文件不存在 / 不是 C/C++ 源码 / 未知内置校验器）时返回
+/// `Err`，该题不导出并记入报告；不影响其他题。
 fn build_target_options(
     edit: Option<&ProblemEditDto>,
     fallback_name: &str,
-) -> (uoj::UojOptions, hydro::HydroOptions, Vec<String>) {
+) -> Result<(uoj::UojOptions, hydro::HydroOptions, Vec<String>), String> {
     let edit = edit.filter(|e| e.enabled);
     let mut sanitize_warnings = Vec::new();
     let raw_target_id = edit
@@ -135,26 +148,27 @@ fn build_target_options(
         }
         None => None,
     };
-    let checker = edit
-        .and_then(|e| e.checker.clone())
-        .filter(|s| !s.is_empty());
+    let checker = edit.and_then(|e| e.checker.as_deref());
+    let spj = edit.and_then(|e| e.spj_file.as_deref());
+    let (checker_choice, checker_warnings) = checker::resolve_checker(checker, spj)?;
+    sanitize_warnings.extend(checker_warnings);
     let time = edit.and_then(|e| e.time_limit);
     let mem = edit.and_then(|e| e.memory_limit);
-    (
+    Ok((
         uoj::UojOptions {
-            checker_override: checker.clone(),
+            checker: checker_choice.clone(),
             target_id: target_id.clone(),
             time_limit: time,
             memory_limit: mem,
         },
         hydro::HydroOptions {
-            checker_override: checker,
+            checker: checker_choice,
             target_id,
             time_limit: time,
             memory_limit: mem,
         },
         sanitize_warnings,
-    )
+    ))
 }
 
 /// 构造单题报告骨架。
