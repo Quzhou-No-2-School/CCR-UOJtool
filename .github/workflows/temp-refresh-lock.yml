@@ -3,6 +3,13 @@ name: TEMP refresh Cargo.lock
 # 一次性任务：沙箱没有 cargo 且 crates.io 不通，改由 GitHub Runner
 # 执行 cargo update，把 tauri 2.13 家族写入 src-tauri/Cargo.lock 并回提交。
 # 完成后删除本文件，不随 PR 进入 main。
+#
+# v2：第一次运行发现 cargo 只把 tauri-plugin 升到 2.7.4、tauri 本体没动
+# （2.12.7 -> 2.13.0 被静默跳过）。本次运行做三段诊断：
+#   A) 普通 cargo update + resolver debug 日志（复现 + 抓拒绝原因）
+#   B) 关闭 MSRV 偏好（resolver.incompatible-rust-versions=allow）重试
+#   C) 若仍失败，逐个 --precise 强制目标版本，用报错定位不可满足的依赖
+# 诊断输出写入 cargo-update-debug.txt 一并回提交，供事后分析。
 
 on:
   workflow_dispatch:
@@ -22,43 +29,82 @@ jobs:
   refresh:
     name: cargo update tauri family
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-toolchain
 
-      # 只放开 tauri 家族 8 个包（最小 diff）。
-      # 插件 crate（dialog/fs/opener）绝不升级：它们与 npm 插件当前成对一致，
-      # 单边升级会触发新的 mismatch 检查失败。
-      # 传递依赖（gtk/wry/tao/muda/tray-icon/webkit2gtk/json-patch/phf 等）
-      # 由 cargo 在满足新 req 的前提下最小化更新。
-      - name: cargo update (tauri family only)
+      - name: diagnose and update
         working-directory: src-tauri
         run: |
-          set -euo pipefail
-          cargo update \
-            -p tauri \
-            -p tauri-build \
-            -p tauri-codegen \
-            -p tauri-macros \
-            -p tauri-runtime \
-            -p tauri-runtime-wry \
-            -p tauri-utils \
-            -p tauri-plugin
-          # 确认结果 lockfile 与 manifests 完全一致（不一致会非零退出）
-          cargo metadata --locked --format-version 1 > /dev/null
+          set +e
+          set -o pipefail
+          DBG="$GITHUB_WORKSPACE/cargo-update-debug.txt"
+          exec > >(tee -a "$DBG") 2>&1
 
-      - name: Commit and push Cargo.lock
+          echo "=== environment ==="
+          rustc --version
+          cargo --version
+          env | grep -E '^(CARGO|RUST)' || true
+
+          pkgs=(-p tauri -p tauri-build -p tauri-codegen -p tauri-macros -p tauri-runtime -p tauri-runtime-wry -p tauri-utils -p tauri-plugin)
+
+          tauri_ver() { awk -F'"' '/^name = "tauri"$/ {getline; print $2; exit}' Cargo.lock; }
+          show() { echo "tauri now: $(tauri_ver)"; git diff --stat -- Cargo.lock; }
+
+          echo "=== A: plain cargo update (with resolver debug log) ==="
+          CARGO_LOG=cargo::core::resolver=debug RUST_LOG=cargo::core::resolver=debug \
+            cargo update "${pkgs[@]}"
+          echo "A exit=$?"
+          show
+
+          if [ "$(tauri_ver)" != "2.13.0" ]; then
+            echo "=== B: retry with CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=allow ==="
+            git checkout -- Cargo.lock
+            CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=allow \
+              cargo update "${pkgs[@]}"
+            echo "B exit=$?"
+            show
+          else
+            echo "A already reached 2.13.0, skip B/C"
+          fi
+
+          if [ "$(tauri_ver)" != "2.13.0" ]; then
+            echo "=== C: precise pins (error messages locate the blocker) ==="
+            git checkout -- Cargo.lock
+            for spec in tauri:2.13.0 tauri-build:2.8.0 tauri-codegen:2.8.0 tauri-macros:2.8.0 tauri-runtime:2.13.0 tauri-runtime-wry:2.13.0 tauri-utils:2.11.0 tauri-plugin:2.8.0; do
+              n="${spec%%:*}"
+              v="${spec##*:}"
+              echo "--- precise $n -> $v"
+              CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=allow \
+                cargo update -p "$n" --precise "$v"
+              echo "precise $n exit=$?"
+            done
+            show
+          fi
+
+          echo "=== final ==="
+          show
+          cargo metadata --locked --format-version 1 > /dev/null
+          echo "metadata --locked exit=$?"
+
+      - name: Commit and push Cargo.lock and debug log
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src-tauri/Cargo.lock
+          git add src-tauri/Cargo.lock cargo-update-debug.txt
           if git diff --cached --quiet; then
-            echo "Cargo.lock already up to date"
+            echo "nothing to commit"
             exit 0
           fi
-          git commit -m "chore(deps): bump tauri family to 2.13 to match npm @tauri-apps 2.13"
+          tauri_ver="$(awk -F'"' '/^name = "tauri"$/ {getline; print $2; exit}' src-tauri/Cargo.lock)"
+          if [ "$tauri_ver" = "2.13.0" ] && git diff --cached --name-only | grep -q 'Cargo.lock'; then
+            msg="chore(deps): bump tauri family to 2.13 to match npm @tauri-apps 2.13"
+          else
+            msg="ci: temp cargo update diagnostics (tauri still $tauri_ver)"
+          fi
+          git commit -m "$msg"
           git pull --rebase origin arena/90e6ad0d-ccr-uojtool
           git push origin HEAD:refs/heads/arena/90e6ad0d-ccr-uojtool
