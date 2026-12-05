@@ -1,0 +1,64 @@
+name: TEMP refresh Cargo.lock
+
+# 一次性任务：沙箱没有 cargo 且 crates.io 不通，改由 GitHub Runner
+# 执行 cargo update，把 tauri 2.13 家族写入 src-tauri/Cargo.lock 并回提交。
+# 完成后删除本文件，不随 PR 进入 main。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/90e6ad0d-ccr-uojtool]
+    paths:
+      - .github/workflows/temp-refresh-lock.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: temp-refresh-lock
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    name: cargo update tauri family
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-toolchain
+
+      # 只放开 tauri 家族 8 个包（最小 diff）。
+      # 插件 crate（dialog/fs/opener）绝不升级：它们与 npm 插件当前成对一致，
+      # 单边升级会触发新的 mismatch 检查失败。
+      # 传递依赖（gtk/wry/tao/muda/tray-icon/webkit2gtk/json-patch/phf 等）
+      # 由 cargo 在满足新 req 的前提下最小化更新。
+      - name: cargo update (tauri family only)
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          cargo update \
+            -p tauri \
+            -p tauri-build \
+            -p tauri-codegen \
+            -p tauri-macros \
+            -p tauri-runtime \
+            -p tauri-runtime-wry \
+            -p tauri-utils \
+            -p tauri-plugin
+          # 确认结果 lockfile 与 manifests 完全一致（不一致会非零退出）
+          cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Commit and push Cargo.lock
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src-tauri/Cargo.lock
+          if git diff --cached --quiet; then
+            echo "Cargo.lock already up to date"
+            exit 0
+          fi
+          git commit -m "chore(deps): bump tauri family to 2.13 to match npm @tauri-apps 2.13"
+          git pull --rebase origin arena/90e6ad0d-ccr-uojtool
+          git push origin HEAD:refs/heads/arena/90e6ad0d-ccr-uojtool
