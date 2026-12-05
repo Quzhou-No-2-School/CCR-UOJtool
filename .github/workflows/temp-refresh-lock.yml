@@ -4,22 +4,16 @@ name: TEMP refresh Cargo.lock
 # 执行 cargo update，把 tauri 2.13 家族写入 src-tauri/Cargo.lock 并回提交。
 # 完成后删除本文件与 cargo-update-debug.txt，不随 PR 进入 main。
 #
-# v3 背景：v2 诊断发现 ——
-#   * A(普通 -p 家族8包) 与 B(关闭 MSRV 偏好) 都是 "Locking 0 packages"，
-#     tauri 本体静默停在 2.12.7；
-#   * C(逐个 --precise) 报错显示 tauri-plugin(锁2.7.4) 的 tauri-utils~2.10.4
-#     与 tauri2.13 的 ~2.11.0 冲突，但家族8包本可一起解到 2.8.0/2.11.0，
-#     外部插件要求全是 caret（^2.12 / ^2.7.1 / ^2.10）—— 全图应有解。
-#   * 猜测：cargo update -p 把「非选中包」当硬 pin，某个包必须一起动却被静默跳过。
+# v4 背景：v3 的 S1 已把 tauri 家族 8 包升到 2.13 线（tauri 2.13.0 等），
+# 但 cargo update 连带把 tauri-plugin-dialog 2.8.4->2.9.0、
+# tauri-plugin-fs 2.7.1->2.8.0 也浮动了（rfd 0.17->0.18 随之）。
+# npm 侧 @tauri-apps/plugin-dialog=2.8.4 / plugin-fs=2.7.1 未变，
+# rust/npm minor 失配会让版本门禁再次失败 —— 必须把三个插件拽回原版本。
 #
-# v3 策略（一次运行内顺序尝试）：
-#   S1: 在清单里强制 tauri "=2.13.0"、tauri-build "=2.8.0" 后再
-#       cargo update -p 家族8包 —— 强制后「静默跳过」不可能，
-#       要么成功（最小 diff），要么报错点名冲突包；解析报错把该包
-#       加入 -p 解锁集重试（最多 4 轮，插件/家族/根包永不解锁）。
-#   S2: S1 仍失败时，清单 pin 住三个插件当前版本后做全量 cargo update
-#       （插件绝不动；其余升到「rustc 1.100.1 可编译」的最高版）。
-#   最后恢复清单原样，cargo metadata --locked 校验锁与清单一致。
+# v4 策略：清单里把三个插件 pin 到当前版本（=2.8.4/=2.7.1/=2.7.3），
+# 再 cargo update -p 三个插件名 —— 清单 pin 是硬约束，插件必然回原位，
+# 其依赖（rfd 等）随解析回落；tauri 家族已在 2.13 保持不动。
+# 最后恢复清单原样，cargo metadata --locked 校验。
 
 on:
   workflow_dispatch:
@@ -37,15 +31,15 @@ concurrency:
 
 jobs:
   refresh:
-    name: cargo update tauri family
+    name: revert plugin crates to locked versions
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-toolchain
 
-      - name: diagnose and update
+      - name: pin plugins in manifest and update them back
         working-directory: src-tauri
         run: |
           set +e
@@ -58,62 +52,16 @@ jobs:
           rustc --version
           cargo --version
 
-          family=( -p tauri -p tauri-build -p tauri-codegen -p tauri-macros -p tauri-runtime -p tauri-runtime-wry -p tauri-utils -p tauri-plugin )
-          tauri_ver() { awk -F'"' '/^name = "tauri"$/ {getline; print $2; exit}' Cargo.lock; }
-          show() { echo "tauri now: $(tauri_ver)"; git diff --stat -- Cargo.lock; }
+          pver() { awk -F'"' -v pkg="$1" '$0=="name = \""pkg"\"" {getline; print $2; exit}' Cargo.lock; }
+          show() {
+            echo "tauri=$(pver tauri) dialog=$(pver tauri-plugin-dialog) fs=$(pver tauri-plugin-fs) opener=$(pver tauri-plugin-opener) rfd=$(pver rfd)"
+            git diff --stat -- Cargo.lock
+          }
+          echo "=== before ==="
+          show
 
-          # ---------- S1: 强制清单 + 家族更新 + 报错驱动的解锁循环 ----------
-          echo "=== S1: force tauri=2.13.0 / tauri-build=2.8.0 in Cargo.toml ==="
+          echo "=== pin plugins in Cargo.toml ==="
           if python3 - <<'PY'
-          p = 'Cargo.toml'
-          s = open(p).read()
-          a = 'tauri = { version = "2", features = [] }'
-          b = 'tauri-build = { version = "2", features = [] }'
-          assert a in s, 'tauri line not found'
-          assert b in s, 'tauri-build line not found'
-          s = s.replace(a, 'tauri = { version = "=2.13.0", features = [] }')
-          s = s.replace(b, 'tauri-build = { version = "=2.8.0", features = [] }')
-          open(p, 'w').write(s)
-          print('manifest forced: tauri=2.13.0, tauri-build=2.8.0')
-          PY
-          then
-            extra=()
-            seen=" tauri tauri-build tauri-codegen tauri-macros tauri-runtime tauri-runtime-wry tauri-utils tauri-plugin ccr-uojtool tauri-plugin-dialog tauri-plugin-fs tauri-plugin-opener "
-            for i in 1 2 3 4; do
-              echo "--- S1 round $i: cargo update family ${extra[*]:-}"
-              cargo update "${family[@]}" ${extra[@]+"${extra[@]}"}
-              echo "round $i exit=$?"
-              show
-              if [ "$(tauri_ver)" = "2.13.0" ]; then
-                echo "S1 WIN (round $i)"
-                break
-              fi
-              git checkout -- Cargo.lock
-              blocker=""
-              for cand in $(cargo update "${family[@]}" ${extra[@]+"${extra[@]}"} 2>&1 | grep -oP 'required by package `\K[^ `]+'); do
-                case "$seen" in
-                  *" $cand "*) ;;
-                  *) blocker="$cand"; break ;;
-                esac
-              done
-              if [ -z "$blocker" ]; then
-                echo "S1: no new unlockable blocker named in error; give up to S2"
-                break
-              fi
-              echo "S1: unlocking blocker -> $blocker"
-              seen="$seen$blocker "
-              extra+=( -p "$blocker" )
-            done
-          else
-            echo "S1 manifest force FAILED, skip to S2"
-          fi
-          git checkout -- Cargo.toml
-
-          # ---------- S2: 插件清单 pin + 全量 update ----------
-          if [ "$(tauri_ver)" != "2.13.0" ]; then
-            git checkout -- Cargo.lock
-            echo "=== S2: pin plugins in Cargo.toml, then full cargo update ==="
-            if python3 - <<'PY'
           p = 'Cargo.toml'
           s = open(p).read()
           pins = [
@@ -127,20 +75,15 @@ jobs:
           open(p, 'w').write(s)
           print('plugins pinned: dialog=2.8.4 fs=2.7.1 opener=2.7.3')
           PY
-            then
-              cargo update
-              echo "S2 exit=$?"
-              show
-            else
-              echo "S2 manifest pin FAILED"
-            fi
-            git checkout -- Cargo.toml
+          then
+            cargo update -p tauri-plugin-dialog -p tauri-plugin-fs -p tauri-plugin-opener
+            echo "update exit=$?"
           else
-            echo "S1 already won, skip S2"
+            echo "manifest pin FAILED"
           fi
+          git checkout -- Cargo.toml
 
-          # ---------- 校验 ----------
-          echo "=== final verify ==="
+          echo "=== after ==="
           show
           cargo metadata --locked --format-version 1 > /dev/null
           echo "metadata --locked exit=$?"
@@ -155,11 +98,12 @@ jobs:
             echo "nothing to commit"
             exit 0
           fi
-          tauri_ver="$(awk -F'"' '/^name = "tauri"$/ {getline; print $2; exit}' src-tauri/Cargo.lock)"
-          if [ "$tauri_ver" = "2.13.0" ]; then
-            msg="chore(deps): bump tauri family to 2.13 to match npm @tauri-apps 2.13"
+          dlg="$(awk -F'"' '/^name = "tauri-plugin-dialog"$/ {getline; print $2; exit}' src-tauri/Cargo.lock)"
+          fs="$(awk -F'"' '/^name = "tauri-plugin-fs"$/ {getline; print $2; exit}' src-tauri/Cargo.lock)"
+          if [ "$dlg" = "2.8.4" ] && [ "$fs" = "2.7.1" ]; then
+            msg="chore(deps): keep tauri plugins at npm-paired versions (dialog 2.8.4, fs 2.7.1)"
           else
-            msg="ci: temp cargo update diagnostics (tauri still $tauri_ver)"
+            msg="ci: temp plugin revert diagnostics (dialog=$dlg fs=$fs)"
           fi
           git commit -m "$msg"
           git pull --rebase origin arena/90e6ad0d-ccr-uojtool
